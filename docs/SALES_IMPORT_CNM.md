@@ -128,8 +128,12 @@ está sendo vendida, e o faturamento delas não entra no da Pane.
   `scripts/cnm-prova.ts`, que entra no CNM, baixa um dia da JC e confere o XLS
   pelo leitor do ERP. Roda só pelo botão do GitHub e só com a versão
   integrada na `main`: código de branch nunca recebe a senha do CNM, e a
-  senha só chega ao passo que roda o robô. Pulada com aviso enquanto os
-  segredos `CNM_USER` e `CNM_PASS` não existirem.
+  senha só chega ao passo que roda o robô. Os segredos `CNM_USER` e
+  `CNM_PASS` ficam no ambiente `cnm` do GitHub (Settings → Environments),
+  restrito à branch `main`; sem eles, a prova é pulada com aviso. A trava do
+  ambiente é o que impede um arquivo alterado numa branch de ler a senha.
+  Crie e restrinja o ambiente antes de cadastrar os segredos: se o primeiro
+  uso o criar sozinho, ele nasce sem trava.
 - Fases seguintes: importação direta pelo mesmo `confirm_sales_import` da
   tela, com um usuário "robô CNM" que só importa vendas da JC; busca dos dias
   faltantes nos últimos 35 dias, sem domingo; agendamento às 6h de Brasília
@@ -139,7 +143,8 @@ está sendo vendida, e o faturamento delas não entra no da Pane.
 Comportamento do login (`src/integrations/cnm/login.ts`):
 
 - campos `#emailLogin` e `#senhaLogin`; o Enter não envia, o robô clica em
-  "Entrar" e lê a resposta de `Usuario/login` (`tipo: "danger"` é recusa);
+  "Entrar" e lê a resposta de `Usuario/login` (`tipo: "danger"` é recusa,
+  reportada com texto fixo, sem repetir o que o servidor escreveu);
 - o CNM avisa "Usuário já autenticado" quando o mesmo usuário está em outro
   aparelho e oferece "Usar Aqui", que derruba a outra conexão. O robô nunca
   clica: cancela e falha com `usuario_em_uso`. Por isso o robô precisa de um

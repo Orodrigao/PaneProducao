@@ -34,7 +34,13 @@ interface ProofSummary {
   mensagem?: string
 }
 
+// Um resumo final por execução: quem chega primeiro (sucesso, falha ou prazo
+// geral) publica; os outros ficam calados.
+let terminalClaimed = false
+
 async function publish(summary: ProofSummary): Promise<void> {
+  if (terminalClaimed) return
+  terminalClaimed = true
   const text = JSON.stringify(summary, null, 2)
   console.log(text)
   const summaryPath = process.env.GITHUB_STEP_SUMMARY
@@ -59,6 +65,7 @@ async function main(): Promise<void> {
   let saleDate = ''
   let stage = 'preparar'
   const deadline = setTimeout(() => {
+    if (terminalClaimed) return
     void publish({
       dia: saleDate || 'invalido',
       etapa: stage,

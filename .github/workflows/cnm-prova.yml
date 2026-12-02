@@ -27,6 +27,10 @@ concurrency:
 jobs:
   provar:
     name: Entrar no CNM e baixar um dia da JC
+    # Usuario e senha ficam no ambiente "cnm", travado na main pelas regras do
+    # GitHub: um arquivo alterado numa branch nao recebe os segredos, mesmo
+    # que alguem tire a guarda abaixo.
+    environment: cnm
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -46,7 +50,7 @@ jobs:
           if [[ -z "$CNM_USER" || -z "$CNM_PASS" ]]; then
             echo "::notice::Segredos CNM_USER e CNM_PASS ainda nao cadastrados; prova pulada."
             echo "## Prova CNM, fase 0" >> "$GITHUB_STEP_SUMMARY"
-            echo "Pulada: cadastre CNM_USER e CNM_PASS em Settings > Secrets and variables > Actions." >> "$GITHUB_STEP_SUMMARY"
+            echo "Pulada: cadastre CNM_USER e CNM_PASS em Settings > Environments > cnm." >> "$GITHUB_STEP_SUMMARY"
             echo "prontos=false" >> "$GITHUB_OUTPUT"
           else
             echo "prontos=true" >> "$GITHUB_OUTPUT"

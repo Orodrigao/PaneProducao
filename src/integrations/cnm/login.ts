@@ -260,9 +260,11 @@ export async function loginCnm(
       await cancelSessionInUse(page)
       throw sessionInUseError()
     }
+    // Texto fixo: a resposta do servidor pode citar dados da conta, e a saída
+    // da prova é pública.
     throw new CnmCollectorError(
       'login_recusado',
-      `O CNM recusou o login: ${redactCnmSecrets(refused.message, credentials)}`,
+      'O CNM recusou o usuário ou a senha do robô.',
     )
   }
 

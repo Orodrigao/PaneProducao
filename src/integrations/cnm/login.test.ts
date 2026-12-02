@@ -181,11 +181,11 @@ describe('loginCnm na página', () => {
     expect(calls.some((call) => /Usar Aqui/i.test(call))).toBe(false)
   })
 
-  it('senha errada vira login_recusado com a mensagem do servidor', async () => {
-    const { page } = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Nome do usuário ou senha incorreto' } })
+  it('senha errada vira login_recusado com texto fixo, sem repetir o servidor', async () => {
+    const { page } = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Conta Pane Salute CNPJ 00.000.000/0001-00 bloqueada' } })
     await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
       code: 'login_recusado',
-      message: 'O CNM recusou o login: Nome do usuário ou senha incorreto',
+      message: 'O CNM recusou o usuário ou a senha do robô.',
     })
   })
 

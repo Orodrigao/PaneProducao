@@ -70,6 +70,8 @@ describe('workflow da prova CNM', () => {
     expect(WORKFLOW).not.toMatch(/pull_request/)
     expect(WORKFLOW).toContain('if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then')
     expect(WORKFLOW).toContain('persist-credentials: false')
+    // Segredos no ambiente travado na main, não no repositório inteiro.
+    expect(WORKFLOW).toMatch(/\n    environment: cnm\n/)
     const installStep = WORKFLOW.slice(WORKFLOW.indexOf('- name: Instalar dependencias'))
       .split('\n      - ')[0]
     expect(installStep).not.toMatch(/CNM_/)
