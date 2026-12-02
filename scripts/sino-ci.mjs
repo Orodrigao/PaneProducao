@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url'
 
 export const NOME_FLUXO_SINO = 'Sino do CI'
 /** A lista `workflows:` do sino-ci.yml; o teste confere que sao iguais. */
-export const FLUXOS_VIGIADOS = ['CI', 'CI Banco (ensaio de migrations)', 'Banco por PR', 'Usuarios do Banco por PR', 'Prova CNM (fase 0)']
+export const FLUXOS_VIGIADOS = ['CI', 'CI Banco (ensaio de migrations)', 'Banco por PR', 'Usuarios do Banco por PR']
 export const BASE_DAS_PRS = 'main'
 export const MAX_PAGINAS = 20
 export const PRAZO_POR_PEDIDO_MS = 15_000

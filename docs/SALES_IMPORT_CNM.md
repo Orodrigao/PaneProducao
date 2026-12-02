@@ -126,8 +126,10 @@ está sendo vendida, e o faturamento delas não entra no da Pane.
 
 - Fase 0 (prova, sem gravar nada): `.github/workflows/cnm-prova.yml` roda
   `scripts/cnm-prova.ts`, que entra no CNM, baixa um dia da JC e confere o XLS
-  pelo leitor do ERP. Pulada com aviso enquanto os segredos `CNM_USER` e
-  `CNM_PASS` não existirem.
+  pelo leitor do ERP. Roda só pelo botão do GitHub e só com a versão
+  integrada na `main`: código de branch nunca recebe a senha do CNM, e a
+  senha só chega ao passo que roda o robô. Pulada com aviso enquanto os
+  segredos `CNM_USER` e `CNM_PASS` não existirem.
 - Fases seguintes: importação direta pelo mesmo `confirm_sales_import` da
   tela, com um usuário "robô CNM" que só importa vendas da JC; busca dos dias
   faltantes nos últimos 35 dias, sem domingo; agendamento às 6h de Brasília
@@ -146,7 +148,9 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
   guarda no navegador (`sessao_usuario_cnm`) é fixo (`CNM_DISPOSITIVO`,
   padrão no código), para o robô ser sempre o mesmo aparelho;
 - o repositório é público: a saída da prova mostra só etapas e contagens,
-  sem valores, produtos, arquivo baixado ou captura de tela.
+  sem valores, produtos, arquivo baixado ou captura de tela. Mensagem de erro
+  só aparece quando foi escrita pelo robô (`publicCnmFailure`); erro do leitor
+  de planilha, que cita produto e faturamento, mostra só o código.
 
 ### Fase 5 — API direta
 

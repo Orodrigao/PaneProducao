@@ -129,27 +129,85 @@ export async function launchCnmEphemeralBrowser(
     headless: true,
     executablePath: config.chromeExecutablePath,
   })
-  const context = await browser.newContext({
-    acceptDownloads: true,
-    locale: 'pt-BR',
-    timezoneId: 'America/Sao_Paulo',
-    viewport: { width: 1440, height: 900 },
-  })
-  await context.addInitScript(
-    ({ key, value }) => {
-      try {
-        if (window.localStorage.getItem(key) === null) {
-          window.localStorage.setItem(key, value)
+  try {
+    const context = await browser.newContext({
+      acceptDownloads: true,
+      locale: 'pt-BR',
+      timezoneId: 'America/Sao_Paulo',
+      viewport: { width: 1440, height: 900 },
+    })
+    await context.addInitScript(
+      ({ key, value }) => {
+        try {
+          if (window.localStorage.getItem(key) === null) {
+            window.localStorage.setItem(key, value)
+          }
+        } catch {
+          // Sem localStorage o CNM gera o próprio número; o login segue.
         }
-      } catch {
-        // Sem localStorage o CNM gera o próprio número; o login segue.
-      }
-    },
-    { key: CNM_DEVICE_STORAGE_KEY, value: deviceId },
-  )
-  const page = await context.newPage()
-  return { browser, context, page }
+      },
+      { key: CNM_DEVICE_STORAGE_KEY, value: deviceId },
+    )
+    const page = await context.newPage()
+    return { browser, context, page }
+  } catch (error) {
+    // Sem isso o Chrome aberto segura o processo até o tempo do job esgotar.
+    await browser.close().catch(() => undefined)
+    throw error
+  }
 }
+
+// A resposta do login que fala de outro aparelho conta como "em uso", nunca
+// como senha errada: assim o robô cancela o aviso em vez de só desistir.
+const CNM_IN_USE_RESPONSE = /já autenticad|outro dispositivo|outro aparelho/i
+
+async function cancelSessionInUse(page: Page): Promise<void> {
+  // Só o botão "Cancelar" da caixa de aviso do CNM; "Usar Aqui" derrubaria
+  // quem está usando o sistema e nunca é clicado.
+  await page.locator('.sweet-alert button.cancel').first().click({ timeout: 5_000 })
+    .catch(() => undefined)
+}
+
+function sessionInUseError(): CnmCollectorError {
+  return new CnmCollectorError(
+    'usuario_em_uso',
+    'O usuário do robô está conectado em outro aparelho. O robô não derruba a outra conexão; use um usuário exclusivo para ele.',
+  )
+}
+
+async function readLoginScreenState(page: Page, timeoutMs: number) {
+  const handle = await page.waitForFunction(
+    ({ inUseText }) => {
+      const loginFieldVisible = Array.from(document.querySelectorAll('#emailLogin'))
+        .some((field) => (field as HTMLElement).offsetParent !== null)
+      // Só aviso vermelho visível: a página guarda modelos ocultos com a classe.
+      // O aviso é flutuante (position fixed), então offsetParent não serve.
+      const danger = Array.from(document.querySelectorAll('.alert-danger'))
+        .find((alert) => alert.getClientRects().length > 0
+          && Boolean(alert.textContent?.trim()))
+      const bodyText = document.body?.innerText ?? ''
+      const state = {
+        bodyText: bodyText.includes(inUseText) ? inUseText : '',
+        loginFieldVisible,
+        hash: window.location.hash,
+        dangerMessage: danger?.textContent ?? null,
+      }
+      if (state.bodyText) return state
+      if (state.dangerMessage?.trim()) return state
+      if (!state.loginFieldVisible && !state.hash.includes('/login')) return state
+      return false
+    },
+    { inUseText: CNM_SESSION_IN_USE_TEXT },
+    { timeout: timeoutMs, polling: 500 },
+  )
+  const state = await handle.jsonValue()
+  if (!state) throw new Error('sem estado')
+  return state
+}
+
+// Tempo para o aviso "Usuário já autenticado" aparecer depois da troca de
+// rota: sem essa espera, o robô seguiria com a caixa de aviso por cima.
+export const CNM_LATE_IN_USE_WAIT_MS = 3_000
 
 export async function loginCnm(
   page: Page,
@@ -176,24 +234,32 @@ export async function loginCnm(
   await password.fill(credentials.password)
 
   // O Enter não dispara o login nesta tela: é preciso clicar em "Entrar".
-  const loginResponse = page.waitForResponse(
-    (response) => response.url().includes(CNM_LOGIN_ENDPOINT)
-      && response.request().method() === 'POST',
-    { timeout: config.timeoutMs },
-  )
-  await page.getByText('Entrar', { exact: true }).first().click()
-
+  // A espera pela resposta nasce antes do clique e as duas correm juntas, para
+  // nenhuma promessa ficar solta se o clique falhar.
   let responseBody: unknown = null
   try {
-    responseBody = await (await loginResponse).json().catch(() => null)
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) => candidate.url().includes(CNM_LOGIN_ENDPOINT)
+          && candidate.request().method() === 'POST',
+        { timeout: config.timeoutMs },
+      ),
+      page.getByText('Entrar', { exact: true }).first().click({ timeout: config.timeoutMs }),
+    ])
+    responseBody = await response.json().catch(() => null)
   } catch {
     throw new CnmCollectorError(
-      'login_recusado',
+      'login_indisponivel',
       'O CNM não respondeu ao login dentro do tempo limite.',
     )
   }
+
   const refused = classifyCnmLoginResponse(responseBody)
   if (refused?.kind === 'erro') {
+    if (CNM_IN_USE_RESPONSE.test(refused.message)) {
+      await cancelSessionInUse(page)
+      throw sessionInUseError()
+    }
     throw new CnmCollectorError(
       'login_recusado',
       `O CNM recusou o login: ${redactCnmSecrets(refused.message, credentials)}`,
@@ -202,33 +268,8 @@ export async function loginCnm(
 
   let outcome: CnmLoginOutcome
   try {
-    const handle = await page.waitForFunction(
-      ({ inUseText }) => {
-        const loginFieldVisible = Array.from(document.querySelectorAll('#emailLogin'))
-          .some((field) => (field as HTMLElement).offsetParent !== null)
-        // Só aviso vermelho visível: a página guarda modelos ocultos com a classe.
-        // O aviso é flutuante (position fixed), então offsetParent não serve.
-        const danger = Array.from(document.querySelectorAll('.alert-danger'))
-          .find((alert) => alert.getClientRects().length > 0
-            && Boolean(alert.textContent?.trim()))
-        const bodyText = document.body?.innerText ?? ''
-        const state = {
-          bodyText: bodyText.includes(inUseText) ? inUseText : '',
-          loginFieldVisible,
-          hash: window.location.hash,
-          dangerMessage: danger?.textContent ?? null,
-        }
-        if (state.bodyText) return state
-        if (state.dangerMessage?.trim()) return state
-        if (!state.loginFieldVisible && !state.hash.includes('/login')) return state
-        return false
-      },
-      { inUseText: CNM_SESSION_IN_USE_TEXT },
-      { timeout: config.timeoutMs, polling: 500 },
-    )
-    const state = await handle.jsonValue()
-    if (!state) throw new Error('sem estado')
-    outcome = classifyCnmLoginState(state) ?? { kind: 'erro', message: 'Estado desconhecido.' }
+    outcome = classifyCnmLoginState(await readLoginScreenState(page, config.timeoutMs))
+      ?? { kind: 'erro', message: 'Estado desconhecido.' }
   } catch {
     throw new CnmCollectorError(
       'login_recusado',
@@ -236,18 +277,60 @@ export async function loginCnm(
     )
   }
 
+  if (outcome.kind === 'ok') {
+    await page.waitForTimeout(CNM_LATE_IN_USE_WAIT_MS)
+    const lateInUse = await page.evaluate(
+      (inUseText) => (document.body?.innerText ?? '').includes(inUseText),
+      CNM_SESSION_IN_USE_TEXT,
+    ).catch(() => false)
+    if (lateInUse) outcome = { kind: 'em_uso' }
+  }
+
   if (outcome.kind === 'em_uso') {
-    // Nunca clicar em "Usar Aqui": isso derrubaria quem está usando o CNM.
-    await page.getByRole('button', { name: 'Cancelar' }).click().catch(() => undefined)
-    throw new CnmCollectorError(
-      'usuario_em_uso',
-      'O usuário do robô está conectado em outro aparelho. O robô não derruba a outra conexão; use um usuário exclusivo para ele.',
-    )
+    await cancelSessionInUse(page)
+    throw sessionInUseError()
   }
   if (outcome.kind === 'erro') {
+    // O texto do aviso da tela não é mostrado: pode ser qualquer coisa do
+    // sistema, e a saída da prova é pública.
     throw new CnmCollectorError(
       'login_recusado',
-      `O CNM recusou o login: ${redactCnmSecrets(outcome.message, credentials)}`,
+      'O CNM mostrou um aviso de erro logo depois do login.',
     )
   }
+}
+
+// Códigos cuja mensagem foi escrita por nós e não carrega dado de venda.
+const CNM_SAFE_MESSAGE_CODES: ReadonlySet<string> = new Set([
+  'argumento_invalido',
+  'credenciais_ausentes',
+  'login_indisponivel',
+  'login_recusado',
+  'usuario_em_uso',
+  'sessao_expirada',
+  'relatorio_indisponivel',
+])
+
+// Mensagem que pode ir para a saída pública da prova. Erro do leitor de
+// planilha cita produto e o faturamento do dia; erro do navegador pode citar
+// o valor digitado. Esses só mostram o código.
+export function publicCnmFailure(
+  error: unknown,
+  credentials: CnmCredentials | null,
+): { codigo: string; mensagem: string } {
+  const code = typeof (error as { code?: unknown })?.code === 'string'
+    ? (error as { code: string }).code
+    : 'erro_desconhecido'
+
+  if (error instanceof CnmCollectorError && CNM_SAFE_MESSAGE_CODES.has(code)) {
+    const firstLine = redactCnmSecrets(error.message, credentials).split('\n')[0] ?? ''
+    return { codigo: code, mensagem: firstLine.slice(0, 300) }
+  }
+  if (error instanceof CnmCollectorError) {
+    return { codigo: code, mensagem: 'Falha do robô; detalhes omitidos porque a saída é pública.' }
+  }
+  if (code !== 'erro_desconhecido') {
+    return { codigo: code, mensagem: 'O leitor do ERP recusou o arquivo; detalhes omitidos porque a saída é pública.' }
+  }
+  return { codigo: code, mensagem: 'Erro do navegador ou do sistema; detalhes omitidos porque a saída é pública.' }
 }

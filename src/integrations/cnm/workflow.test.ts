@@ -8,9 +8,11 @@ const WORKFLOW = readFileSync('.github/workflows/cnm-prova.yml', 'utf8').replace
 
 // Copia ao pé da letra o script do passo "Conferir segredos do CNM".
 function secretsStepScript(): string {
-  const marker = '      - name: Conferir segredos do CNM\n        id: segredos\n        run: |\n'
-  const start = WORKFLOW.indexOf(marker)
-  expect(start).toBeGreaterThanOrEqual(0)
+  const stepStart = WORKFLOW.indexOf('      - name: Conferir segredos do CNM\n')
+  expect(stepStart).toBeGreaterThanOrEqual(0)
+  const marker = '        run: |\n'
+  const start = WORKFLOW.indexOf(marker, stepStart)
+  expect(start).toBeGreaterThan(stepStart)
   const lines = WORKFLOW.slice(start + marker.length).split('\n')
   const body: string[] = []
   for (const line of lines) {
@@ -47,7 +49,8 @@ describe('workflow da prova CNM', () => {
 
   it('cada passo depois da conferência depende dos segredos prontos', () => {
     const stepsSection = WORKFLOW.slice(WORKFLOW.indexOf('\n    steps:\n'))
-    const steps = stepsSection.split('\n      - ').slice(2)
+    // [cabeçalho, exigir main, conferir segredos, ...passos que dependem deles]
+    const steps = stepsSection.split('\n      - ').slice(3)
     expect(steps.length).toBeGreaterThanOrEqual(4)
     for (const step of steps) {
       expect(step).toContain("if: steps.segredos.outputs.prontos == 'true'")
@@ -59,6 +62,16 @@ describe('workflow da prova CNM', () => {
     expect(WORKFLOW).not.toMatch(/screenshot|\.png|\.xls/i)
     expect(WORKFLOW).not.toMatch(/echo[^\n]*\$CNM_(USER|PASS)/)
     expect(WORKFLOW).toContain('permissions:\n  contents: read')
-    expect(WORKFLOW).toContain('github.event.pull_request.head.repo.full_name == github.repository')
+  })
+
+  it('senha só no passo que confere e no que roda o robô, e só com a main', () => {
+    expect(WORKFLOW.match(/secrets\.CNM_PASS/g)).toHaveLength(2)
+    expect(WORKFLOW).not.toMatch(/\n    env:\n/)
+    expect(WORKFLOW).not.toMatch(/pull_request/)
+    expect(WORKFLOW).toContain('if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then')
+    expect(WORKFLOW).toContain('persist-credentials: false')
+    const installStep = WORKFLOW.slice(WORKFLOW.indexOf('- name: Instalar dependencias'))
+      .split('\n      - ')[0]
+    expect(installStep).not.toMatch(/CNM_/)
   })
 })

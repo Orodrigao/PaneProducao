@@ -7,14 +7,13 @@ import {
   ensureCnmSession,
   parseCnmDownloadArgs,
   prepareCnmSalesReport,
-  type CnmCollectorError,
 } from '../src/integrations/cnm/collector'
 import {
   launchCnmEphemeralBrowser,
   loginCnm,
   readCnmCredentials,
+  publicCnmFailure,
   readCnmDeviceId,
-  redactCnmSecrets,
   yesterdayInSaoPaulo,
   type CnmCredentials,
   type CnmEphemeralBrowser,
@@ -44,6 +43,9 @@ async function publish(summary: ProofSummary): Promise<void> {
   }
 }
 
+// Prazo geral menor que o do job (10 min): se estourar, ainda sai o resumo.
+const GLOBAL_DEADLINE_MS = 8 * 60_000
+
 function resolveDate(): string {
   const requested = process.env.CNM_PROVA_DATA?.trim()
   if (!requested) return yesterdayInSaoPaulo()
@@ -56,6 +58,16 @@ async function main(): Promise<void> {
   let downloadDir: string | null = null
   let saleDate = ''
   let stage = 'preparar'
+  const deadline = setTimeout(() => {
+    void publish({
+      dia: saleDate || 'invalido',
+      etapa: stage,
+      ok: false,
+      codigo: 'tempo_esgotado',
+      mensagem: 'A prova passou de 8 minutos e foi encerrada.',
+    }).finally(() => process.exit(1))
+  }, GLOBAL_DEADLINE_MS)
+  deadline.unref()
 
   try {
     saleDate = resolveDate()
@@ -95,20 +107,23 @@ async function main(): Promise<void> {
       avisos: report.warnings.length,
     })
   } catch (error: unknown) {
-    const known = error as Partial<CnmCollectorError>
-    const rawMessage = error instanceof Error ? error.message : 'Falha desconhecida.'
+    const failure = publicCnmFailure(error, credentials)
     await publish({
       dia: saleDate || 'invalido',
       etapa: stage,
       ok: false,
-      codigo: known.code ?? 'erro_desconhecido',
-      mensagem: redactCnmSecrets(rawMessage, credentials).split('\n')[0]?.slice(0, 300),
+      codigo: failure.codigo,
+      mensagem: failure.mensagem,
     })
     process.exitCode = 1
   } finally {
+    clearTimeout(deadline)
     await session?.browser.close().catch(() => undefined)
-    if (downloadDir) await rm(downloadDir, { recursive: true, force: true })
+    if (downloadDir) await rm(downloadDir, { recursive: true, force: true }).catch(() => undefined)
   }
 }
 
-void main()
+main().catch(() => {
+  console.log('A prova não conseguiu publicar o resumo.')
+  process.exitCode = 1
+})

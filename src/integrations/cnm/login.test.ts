@@ -1,10 +1,14 @@
+import type { Page } from 'playwright-core'
 import { describe, expect, it } from 'vitest'
+import { CnmSalesParseError } from '../../lib/cnmSalesImport'
 import { CnmCollectorError } from './collector'
 import {
   CNM_DEFAULT_DEVICE_ID,
   CNM_SESSION_IN_USE_TEXT,
   classifyCnmLoginResponse,
   classifyCnmLoginState,
+  loginCnm,
+  publicCnmFailure,
   readCnmCredentials,
   readCnmDeviceId,
   redactCnmSecrets,
@@ -89,5 +93,123 @@ describe('login do CNM por usuário e senha', () => {
       hash: '#!/lista',
       dangerMessage: 'qualquer aviso',
     })).toEqual({ kind: 'em_uso' })
+  })
+})
+
+describe('saída pública da prova', () => {
+  const credentials = { user: 'robo@pane.com', password: 'Segredo#42' }
+
+  it('mostra a mensagem só quando ela foi escrita pelo robô', () => {
+    expect(publicCnmFailure(
+      new CnmCollectorError('login_recusado', 'O CNM recusou o login: Nome do usuário ou senha incorreto'),
+      credentials,
+    )).toEqual({
+      codigo: 'login_recusado',
+      mensagem: 'O CNM recusou o login: Nome do usuário ou senha incorreto',
+    })
+  })
+
+  it('erro do leitor de planilha nunca expõe produto nem faturamento', () => {
+    const parseError = new CnmSalesParseError(
+      'total_divergente',
+      'A soma dos produtos (R$ 4.321,00) difere do total informado no arquivo (R$ 4.300,00).',
+    )
+    const productError = new CnmSalesParseError(
+      'linha_invalida',
+      'Quantidade inválida para o produto "Pão de Fermentação Natural".',
+    )
+    for (const error of [parseError, productError]) {
+      const failure = publicCnmFailure(error, credentials)
+      expect(failure.codigo).toBe(error.code)
+      expect(failure.mensagem).not.toMatch(/R\$|4\.321|Fermentação/)
+    }
+  })
+
+  it('erro do navegador e erro do robô sem mensagem segura não mostram texto', () => {
+    const browserError = new Error('locator.fill("Segredo#42") falhou em robo@pane.com')
+    expect(publicCnmFailure(browserError, credentials).mensagem).not.toMatch(/Segredo|robo@/)
+    expect(publicCnmFailure(browserError, credentials).codigo).toBe('erro_desconhecido')
+    const downloadError = new CnmCollectorError('download_falhou', 'O CNM não concluiu o download: net::ERR_X R$ 10')
+    expect(publicCnmFailure(downloadError, credentials).mensagem).not.toMatch(/R\$|ERR_X/)
+    const loginError = new CnmCollectorError('login_recusado', 'Recusado para robo@pane.com com Segredo#42')
+    expect(publicCnmFailure(loginError, credentials).mensagem).toBe('Recusado para *** com ***')
+  })
+})
+
+// Página falsa: registra a ordem das chamadas que o login faz no navegador.
+function fakeLoginPage(options: { responseBody: unknown; screen?: Record<string, unknown> | null; lateInUse?: boolean }) {
+  const calls: string[] = []
+  const locator = (selector: string) => {
+    const handle = {
+      first: () => handle,
+      waitFor: async () => { calls.push(`aguardar ${selector}`) },
+      fill: async (value: string) => { calls.push(`preencher ${selector} ${value === 'Segredo#42' ? '<senha>' : value}`) },
+      click: async () => { calls.push(`clicar ${selector}`) },
+    }
+    return handle
+  }
+  const page = {
+    goto: async (url: string) => { calls.push(`abrir ${url}`) },
+    locator,
+    getByText: (text: string) => locator(`texto:${text}`),
+    getByRole: (_role: string, { name }: { name: string }) => locator(`papel:${name}`),
+    waitForResponse: async () => {
+      calls.push('esperar resposta do login')
+      await Promise.resolve()
+      return { json: async () => options.responseBody }
+    },
+    waitForFunction: async () => ({ jsonValue: async () => options.screen ?? false }),
+    waitForTimeout: async () => undefined,
+    evaluate: async () => options.lateInUse ?? false,
+  }
+  return { page: page as unknown as Page, calls }
+}
+
+const config = { profileDir: '', downloadDir: '', timeoutMs: 5_000 }
+const okScreen = { bodyText: '', loginFieldVisible: false, hash: '#!/lista', dangerMessage: null }
+const credentialsForPage = { user: 'robo@pane.com', password: 'Segredo#42' }
+
+describe('loginCnm na página', () => {
+  it('espera a resposta antes de clicar em Entrar e conclui quando a tela sai do login', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screen: okScreen })
+    await loginCnm(page, config, credentialsForPage)
+    const responseIndex = calls.indexOf('esperar resposta do login')
+    const clickIndex = calls.indexOf('clicar texto:Entrar')
+    expect(responseIndex).toBeGreaterThanOrEqual(0)
+    expect(clickIndex).toBeGreaterThan(responseIndex)
+    expect(calls).toContain('preencher #senhaLogin:visible <senha>')
+    expect(calls.some((call) => /Usar Aqui/i.test(call))).toBe(false)
+  })
+
+  it('senha errada vira login_recusado com a mensagem do servidor', async () => {
+    const { page } = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Nome do usuário ou senha incorreto' } })
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_recusado',
+      message: 'O CNM recusou o login: Nome do usuário ou senha incorreto',
+    })
+  })
+
+  it('usuário em outro aparelho cancela o aviso e nunca clica em Usar Aqui', async () => {
+    for (const scenario of [
+      { responseBody: { tipo: 'success' }, screen: { ...okScreen, bodyText: CNM_SESSION_IN_USE_TEXT } },
+      { responseBody: { tipo: 'success' }, screen: okScreen, lateInUse: true },
+      { responseBody: { tipo: 'danger', mensagem: 'Usuário já autenticado em outro dispositivo' } },
+    ]) {
+      const { page, calls } = fakeLoginPage(scenario)
+      await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({ code: 'usuario_em_uso' })
+      expect(calls).toContain('clicar .sweet-alert button.cancel')
+      expect(calls.some((call) => /Usar Aqui/i.test(call))).toBe(false)
+    }
+  })
+
+  it('aviso vermelho na tela não é mostrado na saída', async () => {
+    const { page } = fakeLoginPage({
+      responseBody: { tipo: 'success' },
+      screen: { ...okScreen, loginFieldVisible: true, hash: '#!/login', dangerMessage: 'Venda R$ 999 do Pão X' },
+    })
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_recusado',
+      message: 'O CNM mostrou um aviso de erro logo depois do login.',
+    })
   })
 })

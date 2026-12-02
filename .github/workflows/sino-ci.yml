@@ -24,7 +24,6 @@ on:
       - CI Banco (ensaio de migrations)
       - Banco por PR
       - Usuarios do Banco por PR
-      - Prova CNM (fase 0)
     types: [completed]
     branches-ignore: [main]
 
