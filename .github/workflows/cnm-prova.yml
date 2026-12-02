@@ -1,0 +1,72 @@
+name: Prova CNM (fase 0)
+
+# Prova somente leitura do robo de vendas do CNM: entra com usuario e senha,
+# baixa o XLS de um dia da JC e confere o arquivo pelo mesmo leitor do ERP.
+# Nao grava nada no ERP nem no Supabase. O repositorio e publico: a saida mostra
+# so etapas e contagens, nunca valores, produtos, arquivo baixado ou captura de
+# tela. Usuario e senha vem dos segredos CNM_USER e CNM_PASS; sem eles, a prova
+# e pulada com aviso.
+
+on:
+  workflow_dispatch:
+    inputs:
+      data:
+        description: Dia da venda (AAAA-MM-DD). Vazio = ontem em Brasilia
+        type: string
+        required: false
+        default: ""
+  pull_request:
+    paths:
+      - src/integrations/cnm/**
+      - scripts/cnm-prova.ts
+      - .github/workflows/cnm-prova.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cnm-prova
+  cancel-in-progress: false
+
+jobs:
+  provar:
+    name: Entrar no CNM e baixar um dia da JC
+    # PR de fork nao recebe segredo; so roda para branches deste repositorio.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CNM_USER: ${{ secrets.CNM_USER }}
+      CNM_PASS: ${{ secrets.CNM_PASS }}
+      CNM_PROVA_DATA: ${{ inputs.data }}
+      CNM_CHROME_PATH: /usr/bin/google-chrome
+      CNM_TIMEOUT_MS: "60000"
+    steps:
+      - name: Conferir segredos do CNM
+        id: segredos
+        run: |
+          if [[ -z "$CNM_USER" || -z "$CNM_PASS" ]]; then
+            echo "::notice::Segredos CNM_USER e CNM_PASS ainda nao cadastrados; prova pulada."
+            echo "## Prova CNM, fase 0" >> "$GITHUB_STEP_SUMMARY"
+            echo "Pulada: cadastre CNM_USER e CNM_PASS em Settings > Secrets and variables > Actions." >> "$GITHUB_STEP_SUMMARY"
+            echo "prontos=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "prontos=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.segredos.outputs.prontos == 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.segredos.outputs.prontos == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        if: steps.segredos.outputs.prontos == 'true'
+        run: npm ci --no-audit --no-fund
+
+      - name: Entrar no CNM e conferir o XLS
+        if: steps.segredos.outputs.prontos == 'true'
+        run: npx tsx scripts/cnm-prova.ts
