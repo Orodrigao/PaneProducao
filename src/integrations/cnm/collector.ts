@@ -38,6 +38,10 @@ export type CnmCollectorErrorCode =
   | 'relatorio_indisponivel'
   | 'download_falhou'
   | 'arquivo_divergente'
+  | 'credenciais_ausentes'
+  | 'login_indisponivel'
+  | 'login_recusado'
+  | 'usuario_em_uso'
 
 export class CnmCollectorError extends Error {
   constructor(
