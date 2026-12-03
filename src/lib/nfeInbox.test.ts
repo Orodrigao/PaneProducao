@@ -57,10 +57,15 @@ it('preserva o texto decodificado pelo navegador, inclusive espaços iniciais, e
 })
 it('pede as mil notas e mantém a conversão das colunas da listagem', async () => {
   vi.mocked(supabase.rpc).mockResolvedValueOnce({ data: [{ inbox_id: 'nota-1', inbox_status: 'esperando_conferencia' }], error: null } as Awaited<ReturnType<typeof supabase.rpc>>)
-  expect(await loadNfeInbox()).toEqual([{ id: 'nota-1', status: 'esperando_conferencia' }])
+  expect(await loadNfeInbox()).toEqual([{ id: 'nota-1', status: 'esperando_conferencia', detail: null }])
   expect(supabase.rpc).toHaveBeenCalledWith('list_nfe_inbox', { p_limit: 1000 })
 })
 it('falha ao ler um arquivo não impede o seguinte', async () => {
   const result = await sendInboxFiles([{ name: 'quebrado', text: async () => { throw new Error('Leitura falhou') } }, file('ok')], async () => success)
   expect(result.map(item => item.resultado)).toEqual(['nao_enviado', 'entrou'])
+})
+
+it('lê o detalhe da busca automática quando o banco já tem a coluna', async () => {
+  vi.mocked(supabase.rpc).mockResolvedValueOnce({ data: [{ inbox_id: 'robo', inbox_detail: 'O robô busca o XML.' }], error: null } as Awaited<ReturnType<typeof supabase.rpc>>)
+  expect(await loadNfeInbox()).toEqual([{ id: 'robo', detail: 'O robô busca o XML.' }])
 })

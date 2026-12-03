@@ -18,6 +18,7 @@ export interface NfeInboxRow {
   original_file_name: string | null
   received_at: string
   status: string
+  detail: string | null
   draft_id: string | null
   purchase_id: string | null
   purchase_status: string | null
@@ -66,7 +67,8 @@ export async function loadNfeInbox(): Promise<NfeInboxRow[]> {
   const { data, error } = await supabase.rpc('list_nfe_inbox', { p_limit: 1000 })
   if (error) throw error
   return ((data ?? []) as Record<string, unknown>[]).map(row =>
-    Object.fromEntries(Object.entries(row).map(([key, value]) => [key.replace(/^inbox_/, ''), value])) as unknown as NfeInboxRow,
+    ({ ...Object.fromEntries(Object.entries(row).map(([key, value]) => [key.replace(/^inbox_/, ''), value])),
+      detail: typeof row.inbox_detail === 'string' ? row.inbox_detail : null }) as unknown as NfeInboxRow,
   )
 }
 export async function receiveNfeInboxXml(text: string, fileName: string): Promise<NfeInboxReceiveResult> {

@@ -1,13 +1,20 @@
 # Notas direto da SEFAZ
 
 O objetivo é buscar as notas emitidas contra RGF e SF sem depender do notebook,
-do e-mail ou de um navegador com o login do dono. A fase 0 apenas consulta e
-mede as respostas, sem guardar notas nem lançar parcelas no ERP. A fase 1a,
-no ar desde 20/11/2026, criou a caixa "Notas recebidas" em Contas a pagar,
-onde as notas entram por envio de XML e, na fase 1b, pelo robô (ver
-[Caixa "Notas recebidas"](#caixa-notas-recebidas-fase-1a)).
+do e-mail ou de um navegador com o login do dono. A fase 0 consultou a SEFAZ
+direto do banco, só para medir as respostas, sem guardar notas nem lançar
+parcelas no ERP. A fase 1a, no ar desde 20/11/2026, criou a caixa "Notas
+recebidas" em Contas a pagar, onde as notas entram por envio de XML (ver
+[Caixa "Notas recebidas"](#caixa-notas-recebidas-fase-1a)). A fase 1b liga o
+robô que busca as notas pela Focus NFe e grava na mesma caixa (ver
+[Robô de notas pela Focus NFe](#robô-de-notas-pela-focus-nfe-fase-1b)).
 
-A conversa sai do banco da Supabase porque a SEFAZ pede uma segunda negociação
+As seções sobre certificado, preparação no Windows, prova e emergência, logo
+abaixo, descrevem a fase 0. Ela será desligada numa mudança própria, depois da
+primeira busca real do robô; até lá, as funções e os segredos dela continuam no
+banco, sem uso.
+
+Na fase 0, a conversa sai do banco da Supabase porque a SEFAZ pede uma segunda negociação
 de segurança durante a conexão, que o servidor das funções não consegue concluir.
 A função `sefaz-prova` chama o banco, abre os documentos recebidos e devolve
 somente um resumo técnico.
@@ -216,10 +223,10 @@ Para impedir também as consultas pelo banco, Rodrigo apaga os quatro segredos
 do Vault. Se houver suspeita de vazamento da chave, revogue o certificado
 na certificadora; apagar a cópia local não invalida uma chave copiada.
 
-O certificado da SF vence em **10/12/2026**. Antes dessa data, repita a
-conversão com o novo `.pfx` e **troque o valor** de `sefaz_sf_certificado` e
-`sefaz_sf_chave` no Vault. Mantenha os nomes e não crie segredos duplicados.
-Depois, o coordenador repete a prova respeitando o intervalo da SEFAZ.
+O certificado da SF vence em **10/12/2026**. A fase 0 não será renovada: o
+certificado novo vai só para a Focus (passo 2 da seção do robô). Depois da
+primeira busca real do robô, uma mudança própria desliga a fase 0 e apaga os
+quatro segredos dela do Vault.
 
 Para remover a implementação, o coordenador prepara uma migration nova que
 remove estas funções e, depois de conferir dependências, a extensão `http`.
@@ -272,11 +279,120 @@ rascunhos, nunca de um clique:
 - **Lançada**: a conta a pagar nasceu depois de a nota chegar à caixa.
 - **Já estava no ERP**: a conta já existia antes, pela importação antiga.
 - **Conta cancelada no ERP**: a conta desta chave foi cancelada.
-- **Esperando o XML** e **Ilegível**: estados que o robô vai usar na fase
-  1b, quando a SEFAZ manda só o resumo ou um documento que não abre.
+- **Esperando o XML**: só o resumo da nota chegou, pelo robô da fase 1b. A
+  linha diz por que o XML ainda não veio e quando enviar à mão.
+- **Ilegível**: o documento recebido não abre.
 
 Limites desta fase: nota cancelada pelo fornecedor depois de autorizada
 continua "Esperando conferência" até existir o descarte registrado (fase 2).
-O robô da fase 1b vai gravar na mesma caixa, com origem `sefaz`; ao completar
-um resumo com o XML, o banco confere destinatário, emitente e valor e não
-sobrescreve o que a SEFAZ mandou.
+O robô grava na mesma caixa, com origem `sefaz`; ao completar um resumo com o
+XML, o banco confere destinatário, emitente e valor e não sobrescreve o que já
+estava guardado.
+
+## Robô de notas pela Focus NFe (fase 1b)
+
+Desde a fase 1b a busca das notas é feita pela Focus NFe, um serviço pago
+(plano Start, R$ 119,90 por mês, até 3 CNPJs e 100 documentos por CNPJ por
+mês). A Focus guarda o certificado das empresas e conversa com a SEFAZ. O ERP
+conversa só com a Focus, por uma conexão comum de internet, sem certificado do
+nosso lado.
+
+Cada empresa tem um token na Focus, uma espécie de senha de acesso a ela. Com o
+token dá para ler as notas recebidas da empresa e registrar manifestações em
+nome dela, como a ciência que o robô usa. Se a emissão de notas não estiver
+ligada na Focus, o token não emite nota. Trate o token como senha.
+
+### O que o Rodrigo faz, uma vez
+
+A equipe não cria contas nem digita senhas. Estes passos são seus:
+
+1. **Criar a conta na Focus NFe** (focusnfe.com.br), no plano Start. O cartão
+   e o aceite dos termos são seus. Há 30 dias de teste.
+2. **Renovar o certificado da SF antes de cadastrá-la.** Ele vence em
+   10/12/2026. Cadastrar o certificado velho obrigaria a trocar tudo de novo
+   em poucos dias.
+3. **Cadastrar a RGF e a SF no painel da Focus** (Empresas, Adicionar
+   empresa), uma de cada vez:
+   - envie o arquivo do certificado A1 (`.pfx`) e digite a senha dele. Só você
+     digita a senha;
+   - ligue o recebimento de NF-e (manifestação do destinatário) no ambiente de
+     produção. Não ligue a emissão de notas: o robô só recebe;
+   - data de início do recebimento: **01/11/2026**. A Focus não deixa mudar essa
+     data depois, e notas emitidas antes dela não chegam (nem são cobradas);
+   - se a opção de NF-e recebidas ou de manifestação não aparecer, pare e
+     avise a equipe.
+4. **Copiar o token de produção de cada empresa** no painel da Focus, na
+   página da empresa. Não mande o token por conversa, e-mail, WhatsApp ou
+   arquivo, nem para a IA. O token de homologação não é usado.
+5. **Guardar os dois tokens na Supabase**, no projeto do ERP: Edge Functions,
+   Secrets (endereço direto:
+   `https://supabase.com/dashboard/project/gohluceldchoitihrimw/functions/secrets`).
+   Em "Add new secret", crie dois segredos, colando o valor direto do painel da
+   Focus:
+   - nome `FOCUS_NFE_TOKEN_RGF`, valor: o token de produção da RGF;
+   - nome `FOCUS_NFE_TOKEN_SF`, valor: o token de produção da SF.
+
+   Os nomes precisam ser exatamente esses, em maiúsculas.
+6. **Avisar a equipe** com a frase "tokens guardados". Em até 2 horas o robô faz
+   a primeira busca, e a equipe confere as notas na caixa e o registro do robô.
+7. **Perguntar ao contador** como ele baixa as notas da RGF e da SF: pelo site
+   da SEFAZ, nota a nota, ou por um programa que puxa todas sozinho. Se for um
+   programa, ele passa a disputar a fila da SEFAZ com a Focus, e a equipe
+   precisa saber disso.
+
+### Como o robô trabalha
+
+- A cada 2 horas (por volta de 1h17, 3h17 e assim por diante, até 23h17,
+  horário de Brasília) o robô pergunta à Focus o que chegou desde a última vez.
+- Nota nova autorizada entra na caixa "Notas recebidas" com a marca **Veio da
+  SEFAZ** e o estado **Esperando o XML**: por enquanto o ERP só conhece o
+  resumo (fornecedor, valor e data).
+- O robô registra a **ciência da operação** pela Focus. A SEFAZ só libera o
+  XML completo depois dela. A ciência só diz "recebi o aviso desta nota": não
+  confirma a compra e não impede recusar a nota depois.
+- A SEFAZ só aceita a ciência até 10 dias depois da autorização da nota. Na
+  primeira busca, as notas mais antigas que isso (as do começo de novembro, por
+  exemplo) ficam em **Esperando o XML** com o motivo da recusa: envie o XML à
+  mão pela caixa, como na fase 1a. Se o contador já tiver dado ciência numa
+  delas, a Focus pode trazer o XML sozinha.
+- Quando a Focus tiver o XML, em geral na rodada seguinte, o robô baixa o
+  arquivo e a nota passa a **Esperando conferência**, com o botão Conferir.
+  Daí em diante, tudo como na caixa da fase 1a.
+- Nota que já está lançada no ERP ou cujo XML já foi enviado à mão não é
+  mexida. Nota cancelada ou denegada pelo fornecedor não entra na caixa; se ela
+  já estava esperando o XML, a linha mostra o aviso.
+- Se a SEFAZ recusar a ciência ou o XML não vier depois de várias tentativas, a
+  linha diz o motivo e pede o envio do XML à mão.
+- Nada vira conta a pagar sozinho: o Conferir continua sendo de uma pessoa.
+
+### Avisos no e-mail das 8h
+
+O e-mail diário ganha o bloco "notas da SEFAZ", com três linhas:
+
+- **Busca de notas da SEFAZ**: atrasada quando uma empresa passou mais de 6
+  horas sem uma busca boa. Antes dos tokens serem guardados, aparece como
+  "ainda não ligada", sem disparar o aviso.
+- **Falha na busca de notas**: a Focus recusou o token (troque o token, passo 5)
+  ou a busca falhou em duas rodadas seguidas.
+- **Notas recebidas para conferir**: notas esperando conferência ou sem XML há
+  2 dias úteis ou mais.
+
+### Emergência, troca e custo
+
+- **Parar o robô na hora:** apague os dois segredos `FOCUS_NFE_TOKEN_RGF` e
+  `FOCUS_NFE_TOKEN_SF` na Supabase. O robô para, a caixa manual continua
+  funcionando e o e-mail das 8h passa a dizer "ainda não ligada".
+- **Token vazado ou trocado:** gere outro token no painel da Focus e troque o
+  valor do segredo com o mesmo nome. Não crie segredo com outro nome.
+- **Certificado vencendo:** a renovação é feita no painel da Focus, na empresa.
+- **Custo:** cada nota recebida conta como um documento. O volume das duas
+  empresas, cerca de 50 notas de compra por mês somadas, cabe na franquia de
+  100 por CNPJ.
+
+Por trás, sem efeito na tela: a função do servidor `notas-focus` é chamada pelo
+agendador do banco com um segredo próprio do cofre do banco
+(`notas_focus_cron_secret`); o banco guarda o ponto da fila de cada empresa, o
+resultado de cada rodada e o estado de cada nota. O token fica só nos segredos
+da função: nunca vai ao banco, a registro, a teste ou ao repositório. Cada
+rodada tem até 90 segundos, divididos entre as empresas, para uma não deixar a
+outra sem busca.

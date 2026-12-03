@@ -192,3 +192,19 @@ describe('conferência do que o banco devolve', () => {
     expect(ehClaimAlarme({ ...pronto, fotografia: { ...fotografia(), dia: '03/11/2026' } })).toBe(false)
   })
 })
+
+it('mostra as três rotinas das notas sem loja e com o link da caixa', () => {
+  for (const [rotina, nome] of [
+    ['notas_busca', 'Busca de notas da SEFAZ'], ['notas_falha', 'Falha na busca de notas'],
+    ['notas_conferencia', 'Notas recebidas para conferir'],
+  ]) {
+    expect(nomeDaRotina(rotina, 'jc')).toBe(nome)
+    expect(linkDaRotina(rotina, appUrl)).toBe('https://erp.exemplo/contas-pagar')
+    expect(htmlDoAlarme(fotografia({ linhas: [linha({ rotina, loja: 'jc', bloco: 'notas', classe: 'novo', estado: 'atrasada' })] }), appUrl)).toContain(nome)
+  }
+})
+it('junta naturalmente os três blocos não verificados', () => {
+  const f = fotografia({ blocos: ['operacao', 'financeiro', 'notas'].map(bloco => ({ bloco, verificado: false })) })
+  expect(assuntoDoAlarme(f)).toContain('rotinas da operação, avisos do financeiro e notas da SEFAZ')
+  expect(htmlDoAlarme(f, appUrl)).toContain('<strong>notas da SEFAZ</strong>')
+})
