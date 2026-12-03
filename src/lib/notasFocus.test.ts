@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { criarHandler, classificarCiencia, completa, lerTokens, reduzirDocumento, sanear, type Dependencias, type Objeto } from '../../supabase/functions/notas-focus/robo'
+import { describe, expect, it, vi } from 'vitest'
+import { criarHandler, classificarCiencia, completa, CredencialRecusada, lerTokens, reduzirDocumento, sanear, type Dependencias, type Objeto } from '../../supabase/functions/notas-focus/robo'
 
 const tokens = { rgf: 'token-ficticio-rgf', sf: 'token-ficticio-sf' }
 const rgf = '55800425000177', sf = '58286372000106'
@@ -53,11 +53,18 @@ describe('entrada e fechamento do robô', () => {
     expect(c.chamadas).toEqual([])
     expect(c.consultas).toEqual([])
   })
+  it.each([new Error(tokens.rgf), new DOMException(tokens.rgf, 'TimeoutError')])('banco indisponível ao iniciar responde 503 sem repetir a exceção (%s)', async erro => {
+    const c = cenario({ rpc: () => { throw erro } })
+    const r = await c.executar()
+    expect(r.status).toBe(503)
+    expect(await r.json()).toEqual({ resultado: 'indisponivel' })
+    expect(c.consultas).toEqual([])
+  })
   it('recusa segredo sem repetir a exceção do banco', async () => {
-    const c = cenario({ rpc: () => { throw new Error(tokens.rgf) } })
+    const c = cenario({ rpc: () => { throw new CredencialRecusada(tokens.rgf) } })
     const r = await c.executar()
     expect(r.status).toBe(401)
-    expect(await r.text()).not.toContain(tokens.rgf)
+    expect(await r.json()).toEqual({ resultado: 'nao_autorizada' })
     expect(c.consultas).toEqual([])
   })
   it('rodada ocupada não consulta Focus nem finaliza a rodada alheia', async () => {
@@ -91,6 +98,36 @@ describe('entrada e fechamento do robô', () => {
     const c = cenario({ rpc: nome => { if (nome === 'notas_focus_finalizar') throw new Error(tokens.rgf) } })
     expect((await (await c.executar()).json()).resultado).toBe('erro')
   })
+})
+
+it.each([401, 403, 500, 'timeout'] as const)('entrada Deno distingue recusa HTTP %s de indisponibilidade sem expor erro bruto', async status => {
+  let handler: ((pedido: Request) => Promise<Response>) | undefined
+  const mensagemBruta = 'erro-bruto-ficticio-' + tokens.rgf
+  const ambienteFicticio: Record<string, string> = { SUPABASE_URL: 'https://banco-ficticio.invalid', SUPABASE_SERVICE_ROLE_KEY: 'chave-ficticia' }
+  vi.stubGlobal('Deno', {
+    env: { get: (nome: string) => ambienteFicticio[nome] },
+    serve: (recebido: typeof handler) => { handler = recebido },
+  })
+  const transporte = vi.fn(async () => {
+    if (status === 'timeout') throw new DOMException(mensagemBruta, 'TimeoutError')
+    return new Response(mensagemBruta, { status })
+  })
+  vi.stubGlobal('fetch', transporte)
+  try {
+    vi.resetModules()
+    // Carrega a entrada Deno com ambiente e transporte fictícios, sem rede.
+    const entradaDeno = '../../supabase/functions/notas-focus/index.ts'
+    await import(entradaDeno)
+    expect(handler).toBeDefined()
+    const resposta = await handler!(pedido())
+    const recusada = status === 401 || status === 403
+    expect(resposta.status).toBe(recusada ? 401 : 503)
+    expect(await resposta.json()).toEqual({ resultado: recusada ? 'nao_autorizada' : 'indisponivel' })
+    expect(transporte).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  }
 })
 
 describe('busca, limites e ritmo', () => {
@@ -147,7 +184,7 @@ describe('busca, limites e ritmo', () => {
     }
   })
   it('orçamento esgotado após busca não puxa pendências e mantém ok', async () => {
-    const c = cenario({ focus: () => { c.avancar(90_000); return json([]) } })
+    const c = cenario({ focus: () => { c.avancar(75_000); return json([]) } })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf.resultado).toBe('ok')
     expect(c.args('pendencias')).toEqual([])
@@ -155,7 +192,7 @@ describe('busca, limites e ritmo', () => {
   })
   it('orçamento esgotado entre pendências para de puxar trabalho', async () => {
     const c = cenario({ rpc: nome => nome === 'notas_focus_pendencias' ? [...pendencia('ciencia'), ...pendencia('xml')] : undefined,
-      focus: (url) => { if (url.endsWith('/manifesto')) { c.avancar(90_000); return json({ status: 'evento_registrado' }) } return json([]) } })
+      focus: (url) => { if (url.endsWith('/manifesto')) { c.avancar(75_000); return json({ status: 'evento_registrado' }) } return json([]) } })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf.resultado).toBe('ok')
     expect(c.consultas).toHaveLength(2)
@@ -237,7 +274,7 @@ it('nenhum token sai em respostas, argumentos de banco ou mensagens', async () =
   expect(resposta).not.toContain(chave)
   expect(resposta).not.toContain('nome_emitente')
 })
-it('contrato: cada chamada do robô existe no SQL com os mesmos parâmetros', () => {
+it('contrato: cada chamada do robô existe no SQL com exatamente os mesmos parâmetros', async () => {
   const fonte = readFileSync('supabase/functions/notas-focus/robo.ts', 'utf8')
   const sql = readFileSync('supabase/migrations/20261203170143_robo_notas_focus.sql', 'utf8')
   const contratos: Record<string, string[]> = {
@@ -248,12 +285,21 @@ it('contrato: cada chamada do robô existe no SQL com os mesmos parâmetros', ()
   }
   const nomes = [...fonte.matchAll(/(?:rpc|rodarRpc)\('(notas_focus_\w+)'/g)].map(m => m[1])
   expect(new Set(nomes)).toEqual(new Set(Object.keys(contratos).map(n => 'notas_focus_' + n)))
+  const chamadas: { nome: string; args: Objeto }[] = []
+  for (const falhaXml of [false, true]) {
+    const c = cenario({ rpc: nome => nome === 'notas_focus_pendencias' ? [...pendencia('ciencia'), ...pendencia('xml')] : undefined,
+      focus: url => url.endsWith('/manifesto') ? json({ status: 'evento_registrado' })
+        : url.endsWith('.xml') ? new Response('<xml/>', { status: falhaXml ? 500 : 200 }) : json([]) })
+    await c.executar()
+    chamadas.push(...c.chamadas)
+  }
+  expect(new Set(chamadas.map(c => c.nome))).toEqual(new Set(nomes))
   for (const [nome, parametros] of Object.entries(contratos)) {
     const assinatura = sql.match(new RegExp('create function public.notas_focus_' + nome + '\\(([^)]*)\\)'))?.[1]
     expect(assinatura, nome).toBeDefined()
     expect(assinatura?.split(',').map(p => p.trim().split(' ')[0])).toEqual(parametros)
-    for (const parametro of parametros.filter(p => !['p_secret', 'p_execucao'].includes(p))) {
-      expect(fonte).toContain(parametro + ':')
+    for (const chamada of chamadas.filter(c => c.nome === 'notas_focus_' + nome)) {
+      expect(Object.keys(chamada.args).sort(), chamada.nome).toEqual([...parametros].sort())
     }
   }
 })
@@ -264,7 +310,62 @@ it.each(['ciencia', 'xml'])('tempo esgotado numa pendência %s registra falha se
   const r = await (await c.executar()).json()
   expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', falhas: 1 })
   expect(c.args(acao === 'xml' ? 'registrar_falha_xml' : 'registrar_ciencia')).toHaveLength(1)
+  if (acao === 'ciencia') expect(c.args('registrar_ciencia')[0].p_resultado).toBe('falha_temporaria')
   expect(c.args('finalizar')).toHaveLength(1)
+})
+
+it.each([
+  ['55.800.425/0001-77', rgf], ['', null], [' \r\n ', null], [null, null], [undefined, null],
+  [tokens.rgf, null],
+])('normaliza e saneia o CNPJ do destinatário (%s)', (valor, esperado) => {
+  expect(reduzirDocumento({ cnpj_destinatario: valor }, tokens).cnpj_destinatario).toBe(esperado)
+})
+
+it('consulta iniciada aos 74 s reserva no máximo 16 s para a resposta e registra a ciência mesmo após timeout', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  try {
+    const c = cenario({ rpc: nome => {
+      if (nome === 'notas_focus_pendencias') { c.avancar(74_000); return pendencia('ciencia') }
+    }, focus: url => {
+      if (url.endsWith('/manifesto')) {
+        c.avancar(16_000)
+        throw new DOMException('tempo', 'TimeoutError')
+      }
+      return json([])
+    } })
+    const r = await (await c.executar()).json()
+    expect(c.consultas.at(-1)?.init.signal).toBe(timeout.mock.results.at(-1)?.value)
+    expect(timeout.mock.calls.at(-1)?.[0]).toBe(16_000)
+    expect(c.consultas.at(-1)?.ms).toBe(74_000)
+    expect(c.args('registrar_ciencia')).toEqual([expect.objectContaining({ p_chave: chave, p_resultado: 'falha_temporaria' })])
+    expect(c.args('finalizar')).toHaveLength(1)
+    expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', falhas: 1 })
+  } finally { timeout.mockRestore() }
+})
+
+it('páginas lentas param na cota de RGF e deixam SF buscar na mesma rodada', async () => {
+  let versao = 7
+  const c = cenario({ tokens,
+    focus: url => {
+      if (url.includes('cnpj=' + rgf)) { c.avancar(19_000); return json(Array(100).fill({ versao: ++versao })) }
+      return json([])
+    }, rpc: nome => nome === 'notas_focus_registrar_pagina' ? { ultima_versao: versao } : undefined })
+  const r = await (await c.executar()).json()
+  expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', paginas: 2 })
+  expect(r.empresas.sf).toMatchObject({ resultado: 'ok', paginas: 1 })
+  expect(c.consultas.filter(c => c.url.includes('cnpj=' + rgf))).toHaveLength(2)
+  expect(c.consultas.find(c => c.url.includes('cnpj=' + sf))?.ms).toBe(38_000)
+  expect(c.args('pendencias').map(a => a.p_cnpj)).toEqual([sf])
+})
+
+it('cota esgotada antes de qualquer página marca erro com motivo e ainda busca SF', async () => {
+  const c = cenario({ tokens, rpc: nome => { if (nome === 'notas_focus_iniciar') c.avancar(37_500) } })
+  const r = await (await c.executar()).json()
+  expect(r.empresas.rgf).toMatchObject({ resultado: 'erro', paginas: 0 })
+  expect(r.empresas.sf).toMatchObject({ resultado: 'ok', paginas: 1 })
+  expect(c.args('finalizar')[0].p_resultados).toContainEqual({ cnpj: rgf, resultado: 'erro',
+    mensagem: 'A rodada acabou o tempo antes de concluir esta empresa.' })
+  expect(c.consultas.every(c => c.url.includes('cnpj=' + sf))).toBe(true)
 })
 it('429 durante XML encerra a empresa como limite sem pedir outra pendência', async () => {
   const c = cenario({ rpc: nome => nome === 'notas_focus_pendencias' ? [...pendencia('xml'), ...pendencia('ciencia')] : undefined,
@@ -278,7 +379,7 @@ it('429 durante XML encerra a empresa como limite sem pedir outra pendência', a
 
 it('não inicia consulta quando os 700 ms de intervalo cruzam o orçamento', async () => {
   const c = cenario({ rpc: nome => {
-    if (nome === 'notas_focus_pendencias') { c.avancar(89_800); return [...pendencia('ciencia'), ...pendencia('xml')] }
+    if (nome === 'notas_focus_pendencias') { c.avancar(74_800); return [...pendencia('ciencia'), ...pendencia('xml')] }
   }, focus: url => url.endsWith('/manifesto') ? json({ status: 'evento_registrado' }) : json([]) })
   const r = await (await c.executar()).json()
   expect(c.consultas).toHaveLength(2)
@@ -313,7 +414,7 @@ it.each([
 })
 
 describe('tempo dividido entre empresas com token', () => {
-  it('RGF para as pendências perto de 45 s e SF busca e trata suas próprias pendências', async () => {
+  it('RGF para as pendências perto de 37,5 s e SF busca e trata suas próprias pendências', async () => {
     const c = cenario({ tokens, rpc: (nome, args) => nome === 'notas_focus_pendencias'
       ? args.p_cnpj === rgf ? Array(60).fill({ chave, acao: 'ciencia' }) : pendencia('xml') : undefined,
     focus: url => {
@@ -322,14 +423,14 @@ describe('tempo dividido entre empresas com token', () => {
       return json([])
     } })
     const r = await (await c.executar()).json()
-    expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', ciencias: 45 })
+    expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', ciencias: 37 })
     expect(r.empresas.sf).toMatchObject({ resultado: 'ok', paginas: 1, xml_gravados: 1 })
     expect(c.args('pendencias').map(a => a.p_cnpj)).toEqual([rgf, sf])
     const consultaSf = c.consultas.find(c => c.url.includes('cnpj=' + sf))
-    expect(consultaSf?.ms).toBeGreaterThanOrEqual(45_000)
-    expect(consultaSf?.ms).toBeLessThan(46_000)
+    expect(consultaSf?.ms).toBeGreaterThanOrEqual(37_500)
+    expect(consultaSf?.ms).toBeLessThan(38_500)
   })
-  it('s? SF com token usa as pendências depois dos 45 s', async () => {
+  it('só SF com token usa as pendências depois dos 37,5 s', async () => {
     const c = cenario({ tokens: { sf: tokens.sf },
       rpc: nome => nome === 'notas_focus_pendencias' ? Array(60).fill({ chave, acao: 'ciencia' }) : undefined,
       focus: url => {
@@ -339,20 +440,20 @@ describe('tempo dividido entre empresas com token', () => {
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf.resultado).toBe('sem_token')
     expect(r.empresas.sf).toMatchObject({ resultado: 'ok', ciencias: 60 })
-    expect(c.consultas.at(-1)?.ms).toBeGreaterThan(45_000)
+    expect(c.consultas.at(-1)?.ms).toBeGreaterThan(37_500)
     expect(c.args('pendencias').map(a => a.p_cnpj)).toEqual([sf])
   })
   it('segunda página sem tempo preserva a primeira página registrada como ok', async () => {
     const c = cenario({ focus: () => json(Array(100).fill({ versao: 8 })),
-      rpc: nome => { if (nome === 'notas_focus_registrar_pagina') c.avancar(90_000) } })
+      rpc: nome => { if (nome === 'notas_focus_registrar_pagina') c.avancar(75_000) } })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', paginas: 1 })
     expect(c.consultas).toHaveLength(1)
     expect(c.args('pendencias')).toEqual([])
     expect(c.args('finalizar')[0].p_resultados).toContainEqual({ cnpj: rgf, resultado: 'ok', mensagem: null })
   })
-  it('SF não alcan?ada recebe erro com motivo de tempo no fechamento e não consulta Focus', async () => {
-    const c = cenario({ tokens, focus: () => { c.avancar(90_000); return json([]) } })
+  it('SF não alcançada recebe erro com motivo de tempo no fechamento e não consulta Focus', async () => {
+    const c = cenario({ tokens, focus: () => { c.avancar(75_000); return json([]) } })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', paginas: 1 })
     expect(r.empresas.sf).toMatchObject({ resultado: 'erro', paginas: 0 })
@@ -362,7 +463,7 @@ describe('tempo dividido entre empresas com token', () => {
     expect(c.consultas.every(c => (c.init.headers as Record<string, string>).Authorization === 'Basic ' + btoa(tokens.rgf + ':'))).toBe(true)
   })
   it('sem tempo antes da primeira página registra motivo de tempo', async () => {
-    const c = cenario({ rpc: nome => { if (nome === 'notas_focus_iniciar') c.avancar(90_000) } })
+    const c = cenario({ rpc: nome => { if (nome === 'notas_focus_iniciar') c.avancar(75_000) } })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf).toMatchObject({ resultado: 'erro', paginas: 0 })
     expect(c.consultas).toEqual([])
@@ -370,7 +471,7 @@ describe('tempo dividido entre empresas com token', () => {
       mensagem: 'A rodada acabou o tempo antes de concluir esta empresa.' })
   })
   it('busca além da cota de RGF não consulta sua fila e segue para SF', async () => {
-    const c = cenario({ tokens, focus: (_u, _i, n) => { if (n === 0) c.avancar(45_000); return json([]) } })
+    const c = cenario({ tokens, focus: (_u, _i, n) => { if (n === 0) c.avancar(37_500); return json([]) } })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf.resultado).toBe('ok')
     expect(r.empresas.sf.resultado).toBe('ok')
@@ -378,7 +479,7 @@ describe('tempo dividido entre empresas com token', () => {
   })
   it.each(['ciencia', 'xml'])('intervalo de 700 ms não inicia %s depois da cota de RGF', async acao => {
     const c = cenario({ tokens,
-      rpc: (nome, args) => { if (nome === 'notas_focus_pendencias' && args.p_cnpj === rgf) { c.avancar(44_800); return [...pendencia('ciencia'), ...pendencia(acao)] } },
+      rpc: (nome, args) => { if (nome === 'notas_focus_pendencias' && args.p_cnpj === rgf) { c.avancar(37_300); return [...pendencia('ciencia'), ...pendencia(acao)] } },
       focus: url => url.endsWith('/manifesto') ? json({ status: 'evento_registrado' }) : json([]) })
     const r = await (await c.executar()).json()
     expect(r.empresas.rgf).toMatchObject({ resultado: 'ok', ciencias: 1, falhas: 0 })

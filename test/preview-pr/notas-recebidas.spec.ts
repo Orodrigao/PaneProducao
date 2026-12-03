@@ -169,7 +169,7 @@ const chavesDoRobo = ['43261195000000000199550010008200011982000013', '432611950
 test('Financeiro vê as notas do robô e os motivos da espera após recarregar',
   matriz('Financeiro JC', 'JC', 'permitido', 'Notas do robô na caixa'), async ({ page }) => {
     test.setTimeout(90_000)
-    await entrarComo(page, 'financeiroJc')
+    const acesso = await entrarComo(page, 'financeiroJc')
     await page.goto('/contas-pagar')
     const caixa = page.getByRole('region', { name: 'Notas recebidas', exact: true })
     for (let visita = 0; visita < 2; visita++) {
@@ -185,6 +185,11 @@ test('Financeiro vê as notas do robô e os motivos da espera após recarregar',
       await expect(recusada).toContainText('A SEFAZ não liberou o XML desta nota: Recusa fictícia para o preview. Envie o arquivo à mão.')
       if (visita === 0) await page.reload()
     }
+    const resposta = await page.request.get(acesso.url + '/rest/v1/payable_nfe_inbox?select=nfe_key&nfe_key=in.(' + chavesDoRobo.join(',') + ')', {
+      headers: await cabecalhosDaSessao(page, acesso), maxRedirects: 0,
+    })
+    expect(resposta.ok(), await resposta.text()).toBe(true)
+    expect(await resposta.json()).toEqual(expect.arrayContaining(chavesDoRobo.map(nfe_key => ({ nfe_key }))))
   })
 
 test('Perfil de catálogo não vê nem lê as notas do robô',

@@ -1,4 +1,4 @@
-import { criarHandler, lerLimitado, lerTokens, type Objeto } from './robo.ts'
+import { criarHandler, CredencialRecusada, lerLimitado, lerTokens, type Objeto } from './robo.ts'
 
 const NOMES = ['notas_focus_iniciar', 'notas_focus_registrar_pagina', 'notas_focus_pendencias',
   'notas_focus_registrar_ciencia', 'notas_focus_gravar_xml', 'notas_focus_registrar_falha_xml', 'notas_focus_finalizar']
@@ -11,7 +11,11 @@ async function rpc(nome: string, args: Objeto): Promise<unknown> {
     method: 'POST', headers: { apikey: chave, Authorization: 'Bearer ' + chave, 'Content-Type': 'application/json' },
     body: JSON.stringify(args), signal: AbortSignal.timeout(15_000), redirect: 'error',
   })
-  if (!resposta.ok) { await resposta.body?.cancel(); throw new Error('falha_rpc') }
+  if (!resposta.ok) {
+    await resposta.body?.cancel()
+    if (resposta.status === 401 || resposta.status === 403) throw new CredencialRecusada()
+    throw new Error('falha_rpc')
+  }
   return JSON.parse(await lerLimitado(resposta, 1_000_000))
 }
 Deno.serve(criarHandler({

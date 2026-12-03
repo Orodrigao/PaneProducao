@@ -120,7 +120,7 @@ language plpgsql security definer set search_path = '' as $$
 <<pagina>>
 declare
   doc jsonb; chave text; versao bigint; maior bigint := 0; anterior bigint; empresa text;
-  situacao text; manifestacao text; completa boolean; nome text; emissao timestamptz; valor numeric(12,2);
+  situacao text; manifestacao text; completa boolean; nome text; emitente text; emissao timestamptz; valor numeric(12,2);
   novas integer := 0; atualizadas integer := 0; na_caixa integer := 0; ignoradas integer := 0; quantidade integer;
 begin
   if not private.notas_focus_segredo_valido(p_secret) then
@@ -139,7 +139,7 @@ begin
     maior := greatest(maior, coalesce(versao, 0));
     chave := doc->>'chave';
     if jsonb_typeof(doc) <> 'object' or not private.nfe_robo_chave_ok(chave)
-      or (doc->>'cnpj_destinatario') is distinct from p_cnpj or versao is null then
+      or coalesce(nullif(doc->>'cnpj_destinatario', ''), p_cnpj) <> p_cnpj or versao is null then
       ignoradas := ignoradas + 1; continue;
     end if;
     select n.versao, n.cnpj into anterior, empresa from private.nfe_robo_notas n where n.chave = pagina.chave for update;
@@ -161,6 +161,10 @@ begin
       valor := (doc->>'valor_total')::numeric(12,2);
     exception when others then valor := null;
     end;
+    emitente := case
+      when jsonb_typeof(doc->'documento_emitente') = 'string' and doc->>'documento_emitente' ~ '^[0-9]{14}$' then doc->>'documento_emitente'
+      when jsonb_typeof(doc->'documento_emitente') = 'string' and doc->>'documento_emitente' ~ '^[0-9]{11}$' then '000' || (doc->>'documento_emitente')
+      end;
     insert into private.nfe_robo_notas as n(chave, cnpj, versao, situacao, manifestacao, nfe_completa,
       emitente_nome, emitida_em, valor_total, ciencia_estado, xml_estado)
     values (pagina.chave, p_cnpj, pagina.versao, pagina.situacao, pagina.manifestacao, completa, nome, emissao, valor,
@@ -170,7 +174,10 @@ begin
       manifestacao = excluded.manifestacao, nfe_completa = excluded.nfe_completa,
       emitente_nome = excluded.emitente_nome, emitida_em = excluded.emitida_em, valor_total = excluded.valor_total,
       ciencia_estado = case when n.ciencia_estado = 'pendente' and (excluded.manifestacao is not null or excluded.situacao <> 'autorizada')
-        then 'nao_precisa' else n.ciencia_estado end,
+        then 'nao_precisa'
+        when n.ciencia_estado = 'nao_precisa' and excluded.situacao = 'autorizada'
+          and excluded.manifestacao is null and not excluded.nfe_completa then 'pendente'
+        else n.ciencia_estado end,
       xml_estado = case when excluded.nfe_completa and n.xml_estado = 'aguardando' then 'pendente' else n.xml_estado end,
       xml_tentativas = case when excluded.nfe_completa and n.xml_estado = 'aguardando' then 0 else n.xml_tentativas end,
       xml_proxima_em = case when excluded.nfe_completa and n.xml_estado = 'aguardando' then null else n.xml_proxima_em end,
@@ -179,17 +186,18 @@ begin
     get diagnostics quantidade = row_count;
     if quantidade > 0 then
       if anterior is null then novas := novas + 1; else atualizadas := atualizadas + 1; end if;
+      if emitente is not null then
+        update public.payable_nfe_inbox set emitter_cnpj = emitente
+          where nfe_key = pagina.chave and source = 'sefaz' and xml_content is null and document_state = 'somente_resumo';
+      end if;
     end if;
     -- Campos de resumo ruins não perdem o controle da chave nem prendem o cursor.
-    if situacao = 'autorizada' then
+    if situacao = 'autorizada' and (quantidade > 0 or anterior = versao) then
       if nome is null or emissao is null or valor is null then ignoradas := ignoradas + 1;
       else
         insert into public.payable_nfe_inbox(nfe_key, recipient_cnpj, emitter_cnpj, nfe_number, nfe_series,
           emitter_name, issued_at, total_value, source, document_state, xml_content, received_by)
-        values (chave, p_cnpj, case
-          when jsonb_typeof(doc->'documento_emitente') = 'string' and doc->>'documento_emitente' ~ '^[0-9]{14}$' then doc->>'documento_emitente'
-          when jsonb_typeof(doc->'documento_emitente') = 'string' and doc->>'documento_emitente' ~ '^[0-9]{11}$' then '000' || (doc->>'documento_emitente')
-          else substring(chave from 7 for 14) end,
+        values (chave, p_cnpj, coalesce(emitente, substring(chave from 7 for 14)),
           (substring(chave from 26 for 9)::integer)::text, (substring(chave from 23 for 3)::integer)::text,
           nome, emissao, valor, 'sefaz', 'somente_resumo', null, null)
         on conflict (nfe_key) do nothing;
@@ -288,11 +296,14 @@ begin
       select * into registro from public.payable_nfe_inbox where nfe_key = p_chave for update;
       if registro.xml_content is not null then resultado := 'ja_tinha';
       elsif registro.recipient_cnpj is distinct from leitura->>'recipient_cnpj'
-        or registro.emitter_cnpj is distinct from leitura->>'emitter_cnpj'
+        or (registro.emitter_cnpj is distinct from leitura->>'emitter_cnpj'
+          and not (registro.source = 'sefaz' and registro.xml_content is null and registro.document_state = 'somente_resumo'
+            and registro.emitter_cnpj = substring(p_chave from 7 for 14)))
         or (registro.total_value is not null and registro.total_value is distinct from (leitura->>'total_value')::numeric) then
         motivo := 'diverge_do_resumo'; mensagem := 'Destinatário, emitente ou valor não conferem com o resumo da nota.';
       else
         update public.payable_nfe_inbox set xml_content = p_xml, document_state = 'xml_completo',
+          emitter_cnpj = leitura->>'emitter_cnpj',
           emitter_name = coalesce(registro.emitter_name, leitura->>'emitter_name'),
           issued_at = coalesce(registro.issued_at, (leitura->>'issued_at')::timestamptz),
           total_value = coalesce(registro.total_value, (leitura->>'total_value')::numeric),
@@ -407,6 +418,11 @@ begin
   if p_as_of is null then raise exception 'O instante da conferência precisa ser informado.'; end if;
   return query select linhas.* from (
   with referencia as (select (p_as_of at time zone 'America/Sao_Paulo')::date as hoje),
+  rodadas as (
+    select exists (select 1 from private.nfe_robo_execucoes x where x.iniciada_em <= p_as_of) as tem_historico,
+      exists (select 1 from private.nfe_robo_execucoes x where x.iniciada_em <= p_as_of and x.situacao = 'concluida'
+        and x.finalizada_em >= p_as_of - interval '6 hours' and x.finalizada_em <= p_as_of) as concluida_recente
+  ),
   historico as (
     select r.*, row_number() over (partition by r.cnpj order by r.registrado_em desc, r.execucao_id desc) as posicao
     from private.nfe_robo_resultados r where r.registrado_em <= p_as_of
@@ -442,6 +458,8 @@ begin
     from public.payable_nfe_inbox i cross join referencia r
     where i.received_at <= p_as_of
       and i.document_state in ('somente_resumo','xml_completo')
+      and not (i.document_state = 'somente_resumo' and exists
+        (select 1 from private.nfe_robo_notas n where n.chave = i.nfe_key and n.situacao in ('cancelada','denegada')))
       and not exists (select 1 from public.payable_purchases p where p.nfe_key = i.nfe_key)
       and (i.document_state = 'somente_resumo' or not exists
         (select 1 from public.payable_import_drafts d where d.nfe_key = i.nfe_key and d.status = 'pendente'))
@@ -457,13 +475,16 @@ begin
     from pendentes p
   )
   select 'notas_busca'::text as rotina, 'geral'::text,
-    case when b.configuradas = 0 then 'informativo' when b.atrasos is not null then 'atrasada'
+    case when not x.tem_historico then 'informativo' when not x.concluida_recente then 'atrasada'
+      when b.configuradas = 0 then 'informativo' when b.atrasos is not null then 'atrasada'
       when b.sem_token is not null then 'informativo' else 'em_dia' end,
     (b.ultimo_ok at time zone 'America/Sao_Paulo')::date, 0, '{}'::date[],
-    case when b.configuradas = 0 then 'Busca automática de notas ainda não ligada: falta guardar o token da Focus.'
+    case when not x.tem_historico then 'Busca automática de notas ainda não ligada: falta guardar o token da Focus.'
+      when not x.concluida_recente then 'Busca de notas parada: nenhuma rodada concluída nas últimas 6 horas.'
+      when b.configuradas = 0 then 'Busca automática de notas ainda não ligada: falta guardar o token da Focus.'
       when b.atrasos is not null then 'Busca de notas atrasada. ' || b.atrasos || '.'
       when b.sem_token is not null then 'Falta guardar o token da Focus: ' || b.sem_token || '.'
-      else 'A busca de notas está em dia.' end from busca b
+      else 'A busca de notas está em dia.' end from busca b cross join rodadas x
   union all
   select 'notas_falha', 'geral', case when f.detalhe is null then 'em_dia' else 'atrasada' end,
     null::date, 0, '{}'::date[], coalesce(f.detalhe || '.', 'Nenhuma falha na busca de notas.') from falhas f

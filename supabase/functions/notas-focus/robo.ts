@@ -12,7 +12,7 @@ export type Dependencias = {
 type Empresa = { cnpj: string; apelido: 'rgf' | 'sf'; ultima_versao: number }
 type Contagem = { resultado: Resultado; paginas: number; novas: number; ciencias: number; xml_gravados: number; falhas: number }
 const BASE = 'https://api.focusnfe.com.br/v2'
-const ORCAMENTO = 90_000
+const ORCAMENTO = 75_000
 const objeto = (v: unknown): Objeto => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Objeto : {}
 const numero = (v: unknown): number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0
 const valoresTokens = (tokens: Tokens) => Object.values(tokens).filter((t): t is string => typeof t === 'string' && t.length > 0)
@@ -31,7 +31,7 @@ export function reduzirDocumento(valor: unknown, tokens: Tokens): Objeto {
   const doc = objeto(valor)
   const texto = (v: unknown) => typeof v === 'string' ? sanear(v, tokens) : null
   return {
-    chave: texto(doc.chave_nfe), cnpj_destinatario: texto(doc.cnpj_destinatario),
+    chave: texto(doc.chave_nfe), cnpj_destinatario: texto(doc.cnpj_destinatario)?.replace(/\D/g, '') || null,
     documento_emitente: typeof doc.documento_emitente === 'string' && /^(?:\d{11}|\d{14})$/.test(doc.documento_emitente) ? doc.documento_emitente : null,
     nome_emitente: texto(doc.nome_emitente), valor_total: texto(doc.valor_total), data_emissao: texto(doc.data_emissao),
     situacao: texto(doc.situacao), manifestacao: texto(doc.manifestacao_destinatario),
@@ -76,6 +76,7 @@ export async function lerLimitado(resposta: Response, limite: number): Promise<s
 class SemTempo extends Error {}
 class SemCota extends Error {}
 class FalhaBanco extends Error {}
+export class CredencialRecusada extends Error {}
 class EncerrarEmpresa extends Error { constructor(readonly resultado: Resultado) { super('Consulta interrompida.') } }
 
 function empresasDaRodada(valor: unknown): Empresa[] {
@@ -95,11 +96,18 @@ export function criarHandler(deps: Dependencias): (pedido: Request) => Promise<R
     if (!segredo) return responder({ resultado: 'nao_autorizada' }, 401)
     const rpc = async (nome: string, args: Objeto = {}): Promise<unknown> => {
       try { return await deps.rpc(nome, { p_secret: segredo, ...args }) }
-      catch { throw new FalhaBanco('Não foi possível registrar a rodada.') }
+      catch (erro) {
+        if (erro instanceof CredencialRecusada) throw erro
+        throw new FalhaBanco('Não foi possível registrar a rodada.')
+      }
     }
     let abertura: Objeto
     try { abertura = objeto(await rpc('notas_focus_iniciar')) }
-    catch { return responder({ resultado: 'nao_autorizada' }, 401) }
+    catch (erro) {
+      return erro instanceof CredencialRecusada
+        ? responder({ resultado: 'nao_autorizada' }, 401)
+        : responder({ resultado: 'indisponivel' }, 503)
+    }
     if (abertura.resultado === 'ocupado') return responder({ resultado: 'ocupado' })
     if (abertura.resultado !== 'iniciada' || typeof abertura.execucao !== 'string') return responder({ resultado: 'erro' }, 500)
     const execucao = abertura.execucao
@@ -130,7 +138,7 @@ export function criarHandler(deps: Dependencias): (pedido: Request) => Promise<R
       ultimas.set(token, deps.agora())
       const resposta = await deps.fetch(BASE + caminho, {
         ...opcoes, headers: { Accept: 'application/json', Authorization: 'Basic ' + btoa(token + ':'), ...opcoes.headers },
-        signal: AbortSignal.timeout(20_000), redirect: 'error',
+        signal: AbortSignal.timeout(Math.min(20_000, 90_000 - (deps.agora() - inicio))), redirect: 'error',
       })
       const tipo = classificarHttp(resposta.status)
       if (tipo === 'token_recusado' || tipo === 'limite') {
@@ -139,12 +147,12 @@ export function criarHandler(deps: Dependencias): (pedido: Request) => Promise<R
       }
       return resposta
     }
-    async function buscar(empresa: Empresa, contagem: Contagem) {
+    async function buscar(empresa: Empresa, contagem: Contagem, limite: number) {
       let cursor = empresa.ultima_versao
       for (let pagina = 0; pagina < 5; pagina++) {
         let documentos: unknown
         try {
-          const resposta = await focus(empresa, '/nfes_recebidas?cnpj=' + empresa.cnpj + '&versao=' + cursor)
+          const resposta = await focus(empresa, '/nfes_recebidas?cnpj=' + empresa.cnpj + '&versao=' + cursor, {}, limite)
           if (resposta.status !== 200) {
             const tipo = classificarHttp(resposta.status) ?? 'erro'
             await resposta.body?.cancel()
@@ -152,7 +160,7 @@ export function criarHandler(deps: Dependencias): (pedido: Request) => Promise<R
           }
           documentos = JSON.parse(await lerLimitado(resposta, 1_000_000))
         } catch (erro) {
-          if (erro instanceof SemTempo || erro instanceof EncerrarEmpresa) throw erro
+          if (erro instanceof SemTempo || erro instanceof SemCota || erro instanceof EncerrarEmpresa) throw erro
           if (erro instanceof SyntaxError || erro instanceof Error && erro.message === 'Resposta grande demais.') throw new EncerrarEmpresa('erro')
           throw new EncerrarEmpresa('focus_fora')
         }
@@ -220,7 +228,7 @@ export function criarHandler(deps: Dependencias): (pedido: Request) => Promise<R
         const limite = ORCAMENTO * (comToken.indexOf(empresa) + 1) / comToken.length
         const temCota = () => deps.agora() - inicio < limite
         try {
-          await buscar(empresa, contagem)
+          await buscar(empresa, contagem, limite)
           if (!temCota()) continue
           const pendencias = await rodarRpc('notas_focus_pendencias', { p_cnpj: empresa.cnpj, p_limite: 60 })
           if (!Array.isArray(pendencias) || pendencias.length > 60) throw new FalhaBanco()
@@ -233,8 +241,7 @@ export function criarHandler(deps: Dependencias): (pedido: Request) => Promise<R
             else await baixarXml(empresa, pendencia.chave, contagem, limite)
           }
         } catch (erro) {
-          if (erro instanceof SemCota) continue
-          if (erro instanceof SemTempo) {
+          if (erro instanceof SemCota || erro instanceof SemTempo) {
             if (contagem.paginas > 0) contagem.resultado = 'ok'
             else mensagens[empresa.apelido] = 'A rodada acabou o tempo antes de concluir esta empresa.'
             continue

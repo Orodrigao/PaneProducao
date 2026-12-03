@@ -321,10 +321,16 @@ A equipe não cria contas nem digita senhas. Estes passos são seus:
      data depois, e notas emitidas antes dela não chegam (nem são cobradas);
    - se a opção de NF-e recebidas ou de manifestação não aparecer, pare e
      avise a equipe.
-4. **Copiar o token de produção de cada empresa** no painel da Focus, na
+4. **Perguntar ao contador, antes de guardar os tokens,** como ele baixa as
+   notas da RGF e da SF: pelo site da SEFAZ, nota a nota, ou por um programa
+   que puxa todas sozinho. Se for um programa automático, não siga para o passo
+   6 ainda: avise a equipe. Os dois passariam a consultar a mesma fila da SEFAZ,
+   que bloqueia por um tempo quem consulta demais, e a equipe combina com o
+   contador como os dois convivem antes de o robô ser ligado.
+5. **Copiar o token de produção de cada empresa** no painel da Focus, na
    página da empresa. Não mande o token por conversa, e-mail, WhatsApp ou
    arquivo, nem para a IA. O token de homologação não é usado.
-5. **Guardar os dois tokens na Supabase**, no projeto do ERP: Edge Functions,
+6. **Guardar os dois tokens na Supabase**, no projeto do ERP: Edge Functions,
    Secrets (endereço direto:
    `https://supabase.com/dashboard/project/gohluceldchoitihrimw/functions/secrets`).
    Em "Add new secret", crie dois segredos, colando o valor direto do painel da
@@ -333,12 +339,8 @@ A equipe não cria contas nem digita senhas. Estes passos são seus:
    - nome `FOCUS_NFE_TOKEN_SF`, valor: o token de produção da SF.
 
    Os nomes precisam ser exatamente esses, em maiúsculas.
-6. **Avisar a equipe** com a frase "tokens guardados". Em até 2 horas o robô faz
+7. **Avisar a equipe** com a frase "tokens guardados". Em até 2 horas o robô faz
    a primeira busca, e a equipe confere as notas na caixa e o registro do robô.
-7. **Perguntar ao contador** como ele baixa as notas da RGF e da SF: pelo site
-   da SEFAZ, nota a nota, ou por um programa que puxa todas sozinho. Se for um
-   programa, ele passa a disputar a fila da SEFAZ com a Focus, e a equipe
-   precisa saber disso.
 
 ### Como o robô trabalha
 
@@ -370,17 +372,21 @@ A equipe não cria contas nem digita senhas. Estes passos são seus:
 O e-mail diário ganha o bloco "notas da SEFAZ", com três linhas:
 
 - **Busca de notas da SEFAZ**: atrasada quando uma empresa passou mais de 6
-  horas sem uma busca boa. Antes dos tokens serem guardados, aparece como
-  "ainda não ligada", sem disparar o aviso.
-- **Falha na busca de notas**: a Focus recusou o token (troque o token, passo 5)
+  horas sem uma busca boa ou quando nenhuma rodada do robô terminou nas
+  últimas 6 horas. Antes dos tokens serem guardados, aparece como "ainda não
+  ligada", sem disparar o aviso.
+- **Falha na busca de notas**: a Focus recusou o token (troque o token, passo 6)
   ou a busca falhou em duas rodadas seguidas.
 - **Notas recebidas para conferir**: notas esperando conferência ou sem XML há
-  2 dias úteis ou mais.
+  2 dias úteis ou mais. Nota cancelada ou denegada pelo fornecedor não entra
+  nessa conta.
 
 ### Emergência, troca e custo
 
-- **Parar o robô na hora:** apague os dois segredos `FOCUS_NFE_TOKEN_RGF` e
-  `FOCUS_NFE_TOKEN_SF` na Supabase. O robô para, a caixa manual continua
+- **Parar o robô:** apague os dois segredos `FOCUS_NFE_TOKEN_RGF` e
+  `FOCUS_NFE_TOKEN_SF` na Supabase. Se uma rodada estiver em andamento, ela
+  termina normalmente, em no máximo uns 2 minutos; a partir da rodada
+  seguinte o robô não consulta mais a Focus. A caixa manual continua
   funcionando e o e-mail das 8h passa a dizer "ainda não ligada".
 - **Token vazado ou trocado:** gere outro token no painel da Focus e troque o
   valor do segredo com o mesmo nome. Não crie segredo com outro nome.
@@ -394,5 +400,6 @@ agendador do banco com um segredo próprio do cofre do banco
 (`notas_focus_cron_secret`); o banco guarda o ponto da fila de cada empresa, o
 resultado de cada rodada e o estado de cada nota. O token fica só nos segredos
 da função: nunca vai ao banco, a registro, a teste ou ao repositório. Cada
-rodada tem até 90 segundos, divididos entre as empresas, para uma não deixar a
-outra sem busca.
+rodada só começa consultas à Focus nos primeiros 75 segundos, divididos entre
+as empresas para uma não deixar a outra sem busca, e termina em no máximo uns 2
+minutos.

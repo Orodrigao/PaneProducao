@@ -1,14 +1,14 @@
 -- Dados inteiramente fictícios; o seed pode estar presente. Nenhuma contagem depende de caixa vazia.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(189);
+select plan(211);
 do $$ begin
   perform set_config('test.robo_secret', (select decrypted_secret from vault.decrypted_secrets where name='notas_focus_cron_secret'), true);
 end; $$;
 create temp table robo_fixture(n integer primary key, chave text, xml_text text);
 insert into robo_fixture(n, chave)
 select n, primeiros || case when soma % 11 < 2 then 0 else 11 - soma % 11 end::text
-from generate_series(1, 21) n
+from generate_series(1, 27) n
 cross join lateral (select '4326119500000000019955001' || lpad((830000+n)::text,9,'0') || '198300001' as primeiros) b
 cross join lateral (select sum(substring(b.primeiros from i for 1)::integer * (2 + (43-i) % 8))::integer as soma from generate_series(1,43) i) d;
 update robo_fixture set xml_text = '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe' || chave || '">' ||
@@ -441,6 +441,23 @@ reset role;
 select is((select count(*)::integer from private.nfe_robo_resultados where execucao_id=current_setting('test.robo_exec')::uuid), 2, 'exatamente um resultado por empresa');
 
 select is((select estado from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_busca'), 'informativo', 'sem resultado histórico busca ainda não ligada');
+select is((select detalhe from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_busca'),
+  'Busca automática de notas ainda não ligada: falta guardar o token da Focus.', 'sem rodada até a referência mantém texto de busca ainda não ligada');
+
+insert into private.nfe_robo_execucoes(id,iniciada_em,expira_em,finalizada_em,situacao) values
+  ('98200000-0000-4000-8000-000000000012','2001-01-08T07:00-03','2001-01-08T07:05-03','2001-01-08T07:01-03','concluida');
+insert into private.nfe_robo_resultados(execucao_id,cnpj,resultado,registrado_em) values
+  ('98200000-0000-4000-8000-000000000012','55800425000177','sem_token','2001-01-08T07:01-03'),
+  ('98200000-0000-4000-8000-000000000012','58286372000106','sem_token','2001-01-08T07:01-03');
+select is((select estado from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_busca'),
+  'atrasada', 'rodada antiga sem token não esconde busca parada');
+select is((select detalhe from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_busca'),
+  'Busca de notas parada: nenhuma rodada concluída nas últimas 6 horas.', 'busca parada tem prioridade sobre sem token');
+-- Iniciar ou interromper recentemente não equivale a concluir a busca.
+insert into private.nfe_robo_execucoes(id,iniciada_em,expira_em,finalizada_em,situacao) values
+  ('98200000-0000-4000-8000-000000000013','2001-01-09T07:00-03','2001-01-09T07:05-03','2001-01-09T07:05-03','interrompida');
+select is((select estado from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_busca'),
+  'atrasada', 'rodada interrompida recente não elimina alerta de busca parada');
 
 insert into private.nfe_robo_execucoes(id,iniciada_em,expira_em,finalizada_em,situacao) values
   ('98200000-0000-4000-8000-000000000010','2001-01-09T07:00-03','2001-01-09T07:05-03','2001-01-09T07:01-03','concluida');
@@ -471,6 +488,8 @@ select is((select estado from private.alarme_notas_recebidas('2001-01-09T08:00:0
 
 insert into public.payable_nfe_inbox(nfe_key,recipient_cnpj,emitter_cnpj,nfe_number,nfe_series,emitter_name,issued_at,total_value,source,document_state,received_at)
 select chave,'55800425000177','95000000000199','830015','1','[TESTE] Resumo histórico','2001-01-04T10:00-03',10,'sefaz','somente_resumo','2001-01-04T10:00-03' from robo_fixture where n=15;
+insert into private.nfe_robo_notas(chave,cnpj,versao,situacao,nfe_completa,ciencia_estado,xml_estado)
+select chave,'55800425000177',1,'autorizada',false,'pendente','aguardando' from robo_fixture where n=15;
 
 select is((select estado from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_conferencia'), 'atrasada', 'dois dias úteis inteiros de espera atrasam');
 
@@ -479,6 +498,18 @@ select is((select faltas from private.alarme_notas_recebidas('2001-01-09T08:00:0
 select is((select datas_faltando from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_conferencia'), array['2001-01-04'::date], 'datas distintas das notas atrasadas');
 
 select ok((select detalhe like '%1 sem XML há 2 dias úteis ou mais%' from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_conferencia'), 'aviso conta a espera e explica idade');
+
+update private.nfe_robo_notas set situacao='cancelada' where chave=(select chave from robo_fixture where n=15);
+select is((select faltas from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_conferencia'),
+  0, 'resumo cancelado não conta como XML atrasado');
+select ok(exists (select 1 from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=15)
+  and document_state='somente_resumo'), 'resumo cancelado permanece na caixa');
+update private.nfe_robo_notas set situacao='denegada' where chave=(select chave from robo_fixture where n=15);
+select is((select faltas from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_conferencia'),
+  0, 'resumo denegado não conta como XML atrasado');
+update private.nfe_robo_notas set situacao='autorizada' where chave=(select chave from robo_fixture where n=15);
+select is((select faltas from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_conferencia'),
+  1, 'resumo autorizado continua contando como XML atrasado');
 
 select is(jsonb_array_length(private.alarme_rotina_coletar('2001-01-09T08:00-03')), 3, 'coleta contém três blocos');
 
@@ -504,7 +535,8 @@ set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"98200000-0000-4000-8000-000000000001","role":"authenticated"}',true);
 select is((select inbox_detail from public.list_nfe_inbox() where inbox_nfe_key=(select chave from robo_fixture where n=8)),
   'A SEFAZ informa que esta nota foi cancelada pelo fornecedor.', 'cancelamento prevalece sobre recusa de XML no detalhe');
-select is((select inbox_detail from public.list_nfe_inbox() where inbox_nfe_key=(select chave from robo_fixture where n=1)), null::text, 'XML já completo não tem detalhe de espera');
+select ok(exists (select 1 from public.list_nfe_inbox() where inbox_nfe_key=(select chave from robo_fixture where n=1)
+  and inbox_detail is null), 'XML já completo permanece listado sem detalhe de espera');
 reset role;
 set local role service_role;
 select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
@@ -524,7 +556,7 @@ select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), 
     pg_temp.robo_doc(18,301) || '{"documento_emitente":"95000000001"}'::jsonb,
     pg_temp.robo_doc(19,302) || '{"documento_emitente":"950000000001"}'::jsonb,
     pg_temp.robo_doc(20,303) || '{"documento_emitente":95000000000270}'::jsonb,
-    pg_temp.robo_doc(21,304) || '{"documento_emitente":"95000000000270","nfe_completa":true}'::jsonb));
+    pg_temp.robo_doc(21,304) || '{"nfe_completa":true}'::jsonb));
 reset role;
 select is((select emitter_cnpj from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=17)),
   '95000000000270', 'resumo usa CNPJ do emitente mesmo diferente da chave');
@@ -534,17 +566,82 @@ select is((select emitter_cnpj from public.payable_nfe_inbox where nfe_key=(sele
   '95000000000199', 'documento de 12 dígitos usa emitente da chave');
 select is((select emitter_cnpj from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=20)),
   '95000000000199', 'documento que não é texto usa emitente da chave');
+select is((select emitter_cnpj from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=21)),
+  '95000000000199', 'resumo avulso sem documento emitente começa com o CNPJ da chave');
 select ok(not exists (select 1 from pg_attribute where attrelid='private.nfe_robo_notas'::regclass
   and attname='documento_emitente' and not attisdropped), 'documento do emitente não é guardado no controle privado');
 set local role service_role;
 select is((public.notas_focus_gravar_xml(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  (select chave from robo_fixture where n=21), (select replace(xml_text,'<vNF>10.00</vNF>','<vNF>11.00</vNF>') from robo_fixture where n=21)))->>'motivo',
+  'diverge_do_resumo', 'avulsa com emitente da chave ainda recusa divergência de valor');
+select is((public.notas_focus_gravar_xml(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
   (select chave from robo_fixture where n=21), (select xml_text from robo_fixture where n=21)))->>'resultado',
-  'completou', 'XML avulso com chave do órgão completa resumo do vendedor');
+  'completou', 'XML avulso corrige resumo sem documento emitente e com chave do órgão');
 reset role;
 select ok((select emitter_cnpj='95000000000270' and document_state='xml_completo'
   and source='sefaz' and xml_content=(select xml_text from robo_fixture where n=21)
   from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=21)),
   'avulsa guarda XML original e CNPJ do vendedor na caixa');
+set local role service_role;
+
+-- Destinatário omitido, nulo e vazio herdam a empresa consultada sem perder o controle.
+select is(public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(22,305) - 'cnpj_destinatario',
+    pg_temp.robo_doc(23,306) || '{"cnpj_destinatario":null}'::jsonb,
+    pg_temp.robo_doc(24,307) || '{"cnpj_destinatario":""}'::jsonb))->>'novas',
+  '3', 'destinatário ausente não perde notas da consulta por CNPJ');
+reset role;
+select is((select count(*)::integer from private.nfe_robo_notas where chave in (select chave from robo_fixture where n between 22 and 24)
+  and cnpj='55800425000177'), 3, 'sem destinatário entra no controle da empresa consultada');
+select is((select count(*)::integer from public.payable_nfe_inbox where nfe_key in (select chave from robo_fixture where n between 22 and 24)
+  and recipient_cnpj='55800425000177'), 3, 'sem destinatário entra também na caixa');
+
+set local role service_role;
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(25,1) || '{"situacao":"desconhecida"}'::jsonb));
+reset role;
+select is((select ciencia_estado from private.nfe_robo_notas where chave=(select chave from robo_fixture where n=25)),
+  'nao_precisa', 'situação desconhecida ainda não pede ciência');
+set local role service_role;
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(25,2)));
+select ok(public.notas_focus_pendencias(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177',100) @> jsonb_build_array(jsonb_build_object('chave',(select chave from robo_fixture where n=25),'acao','ciencia')),
+  'versão autorizada reavalia ciência que não era necessária');
+
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(26,20) || '{"situacao":"cancelada"}'::jsonb));
+select is(public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(26,19)))->>'na_caixa', '0', 'versão autorizada antiga não cria resumo após cancelamento');
+reset role;
+select ok(exists (select 1 from private.nfe_robo_notas where chave=(select chave from robo_fixture where n=26) and versao=20 and situacao='cancelada')
+  and not exists (select 1 from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=26)),
+  'versão efetiva cancelada permanece no controle e fora da caixa');
+set local role service_role;
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(27,2) || '{"nome_emitente":null}'::jsonb));
+select is(public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(27,2)))->>'na_caixa', '1', 'repetição da versão atual pode preencher resumo ausente');
+
+-- Versão nova corrige emitente somente em resumo do robô; repetição ou versão antiga não corrige.
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(19,308) || '{"documento_emitente":"95000000000270"}'::jsonb));
+reset role;
+select is((select emitter_cnpj from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=19)),
+  '95000000000270', 'versão nova corrige emitente do resumo sem XML');
+set local role service_role;
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(19,308) || '{"documento_emitente":"95000000000350"}'::jsonb,
+    pg_temp.robo_doc(19,307) || '{"documento_emitente":"95000000000350"}'::jsonb,
+    pg_temp.robo_doc(1,309) || '{"documento_emitente":"95000000000270"}'::jsonb));
+reset role;
+select is((select emitter_cnpj from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=19)),
+  '95000000000270', 'emitente de versão repetida ou antiga não altera resumo');
+select ok((select emitter_cnpj='95000000000199' and xml_content=(select xml_text from robo_fixture where n=1)
+  from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=1)), 'versão nova não muda emitente nem XML da linha completa');
+select is((select ciencia_estado from private.nfe_robo_notas where chave=(select chave from robo_fixture where n=1)),
+  'registrada', 'versão nova autorizada não reabre ciência registrada');
+
 set local role service_role;
 select public.notas_focus_finalizar(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
   '[{"cnpj":"55800425000177","resultado":"inventado"}]'::jsonb);
