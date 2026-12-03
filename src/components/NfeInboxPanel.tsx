@@ -65,11 +65,12 @@ export default function NfeInboxPanel({ refreshKey, onReview, onSendingChange, b
       <b>{row.emitter_name ?? 'Emitente ainda não identificado'}</b>
       <p style={{ margin: '4px 0', overflowWrap: 'anywhere' }}>Nota {row.number} · Série {row.series} · {row.recipient_label}</p>
       <small>{row.issued_at ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo' }).format(new Date(row.issued_at)) : 'Emissão não disponível'} · {row.total_value !== null ? formatBRL(Number(row.total_value)) : 'Valor não disponível'}</small>
+      {row.source === 'sefaz' && <small style={{ display: 'block', marginTop: 4 }}>Veio da SEFAZ</small>}
       <p style={{ margin: '6px 0' }}>{nfeInboxStatusLabel(row.status)}</p>
       {reviewable && <button className="ps-btn ghost sm" disabled={busyId !== null || isSending} onClick={() => void onReview(row)}>Conferir</button>}
       {reviewable && busyId !== null && <small style={{ display: 'block' }}>{busyId === row.id ? 'Abrindo o XML da nota…' : 'Aguarde a abertura da outra nota.'}</small>}
       {reviewable && isSending && <small style={{ display: 'block' }}>Aguarde terminar o envio dos arquivos.</small>}
-      {row.status === 'aguardando_xml' && <small>O XML completo ainda não chegou. Envie o arquivo desta nota para poder conferir.</small>}
+      {row.status === 'aguardando_xml' && <small>{row.detail ?? 'O XML completo ainda não chegou. Envie o arquivo desta nota para poder conferir.'}</small>}
       {row.status === 'ilegivel' && <small>Não foi possível ler o documento recebido. Envie um XML completo desta nota.</small>}
     </article>
   }

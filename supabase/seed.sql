@@ -2425,3 +2425,19 @@ set quantity_baked = excluded.quantity_baked,
 insert into public.cash_closings(store,closing_date,weekday_label,banri_amount,stone_amount,closing_cash_amount,cash_amount,sales_amount,total_amount,created_by,created_by_name)
 values('jc','2026-08-20','quinta',150,50,100,100,300,300,'fechamento-antigo-seed','[TESTE] Fechamento antigo')
 on conflict(store,closing_date) do nothing;
+
+-- Duas notas fictícias do robô, só para a caixa do preview. Reaplicar preserva o original.
+insert into public.payable_nfe_inbox(nfe_key, recipient_cnpj, emitter_cnpj, nfe_number, nfe_series,
+  emitter_name, issued_at, total_value, source, document_state)
+values
+  ('43261195000000000199550010008200011982000013', '55800425000177', '95000000000199', '820001', '1', '[TESTE] Robô aguardando XML', '2026-11-25T10:00:00-03:00', 10, 'sefaz', 'somente_resumo'),
+  ('43261195000000000199550010008200021982000010', '55800425000177', '95000000000199', '820002', '1', '[TESTE] Robô ciência recusada', '2026-11-25T10:00:00-03:00', 20, 'sefaz', 'somente_resumo')
+on conflict do nothing;
+insert into private.nfe_robo_notas(chave, cnpj, versao, situacao, manifestacao, nfe_completa,
+  emitente_nome, emitida_em, valor_total, ciencia_estado, ciencia_mensagem, xml_estado)
+values
+  ('43261195000000000199550010008200011982000013', '55800425000177', 1, 'autorizada', 'ciencia', false,
+    '[TESTE] Robô aguardando XML', '2026-11-25T10:00:00-03:00', 10, 'registrada', null, 'aguardando'),
+  ('43261195000000000199550010008200021982000010', '55800425000177', 2, 'autorizada', null, false,
+    '[TESTE] Robô ciência recusada', '2026-11-25T10:00:00-03:00', 20, 'desistiu', 'Recusa fictícia para o preview', 'aguardando')
+on conflict do nothing;

@@ -61,6 +61,9 @@ export type ClaimAlarme =
 type Rotina = { nome: string; tela: string; semLoja?: boolean }
 
 const ROTINAS: Record<string, Rotina> = {
+  notas_busca: { nome: 'Busca de notas da SEFAZ', tela: '/contas-pagar', semLoja: true },
+  notas_falha: { nome: 'Falha na busca de notas', tela: '/contas-pagar', semLoja: true },
+  notas_conferencia: { nome: 'Notas recebidas para conferir', tela: '/contas-pagar', semLoja: true },
   caixa: { nome: 'Fechamento de caixa', tela: '/fechamento-caixa' },
   sobras: { nome: 'Sobras', tela: '/sobras' },
   prateleira: { nome: 'Contagem de prateleira', tela: '/sobras' },
@@ -81,6 +84,7 @@ const ROTINAS: Record<string, Rotina> = {
 const BLOCOS: Record<string, string> = {
   operacao: 'rotinas da operação',
   financeiro: 'avisos do financeiro',
+  notas: 'notas da SEFAZ',
 }
 
 const LOJAS = new Set(['jc', 'ja', 'ex'])
@@ -153,7 +157,7 @@ export function assuntoDoAlarme(fotografia: FotografiaAlarme): string {
       : `${plural(continuam.length, 'continua', 'continuam')}: ${listaCurta(continuam.map(nome))}`)
   }
   if (naoVerificados.length > 0) {
-    partes.push(`sem conferência: ${naoVerificados.map(bloco => nomeDoBloco(bloco.bloco)).join(' e ')}`)
+    partes.push(`sem conferência: ${juntarNomes(naoVerificados.map(bloco => nomeDoBloco(bloco.bloco)))}`)
   }
   if (resolvidos.length > 0) {
     partes.push(novos.length + continuam.length > 0
@@ -300,4 +304,8 @@ export function ehClaimAlarme(valor: unknown): valor is ClaimAlarme {
     && ehTexto(claim.attempt_token)
     && ehTexto(claim.recipient)
     && ehFotografia(claim.fotografia)
+}
+
+function juntarNomes(nomes: string[]): string {
+  return nomes.length < 2 ? nomes.join('') : nomes.slice(0, -1).join(', ') + ' e ' + nomes[nomes.length - 1]
 }

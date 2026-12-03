@@ -79,13 +79,13 @@ select is(
 select is(
   (select array_agg((bloco ->> 'bloco') || ':' || (bloco ->> 'verificado') || ':' || (bloco ? 'erro')::text order by posicao)
     from jsonb_array_elements(private.alarme_rotina_coletar(null)) with ordinality as item(bloco, posicao)),
-  array['operacao:false:true', 'financeiro:false:true'],
+  array['operacao:false:true', 'financeiro:false:true', 'notas:false:true'],
   'regra que falha devolve o bloco sem verificacao e com o motivo');
 select is(
   (select array_agg((bloco ->> 'bloco') || ':' || jsonb_array_length(bloco -> 'linhas') order by posicao)
     from jsonb_array_elements(private.alarme_rotina_coletar('2025-11-03 08:00-03')) with ordinality as item(bloco, posicao)),
-  array['operacao:14', 'financeiro:4'],
-  'a coleta junta as 14 rotinas da operacao e os 4 avisos do financeiro');
+  array['operacao:14', 'financeiro:4', 'notas:3'],
+  'a coleta junta operação, financeiro e os 3 avisos de notas');
 
 -- Classificacao com fotografias fabricadas.
 select is(
@@ -175,8 +175,8 @@ select is(
       'motivos', claim -> 'fotografia' -> 'motivos', 'linhas', jsonb_array_length(claim -> 'fotografia' -> 'linhas'),
       'novos', (select count(*) from jsonb_array_elements(claim -> 'fotografia' -> 'linhas') linha where linha ->> 'classe' = 'novo'))
     from (select current_setting('test.c24')::jsonb as claim) as dado),
-  '{"state": "pronto_para_enviar", "recipient": "rodrigo-alarme-test@example.com", "motivos": ["resumo_segunda"], "linhas": 18, "novos": 0}'::jsonb,
-  'segunda sem atraso manda o resumo para o Rodrigo com as 18 linhas');
+  '{"state": "pronto_para_enviar", "recipient": "rodrigo-alarme-test@example.com", "motivos": ["resumo_segunda"], "linhas": 21, "novos": 0}'::jsonb,
+  'segunda sem atraso manda o resumo para o Rodrigo com as 21 linhas');
 select is((select status from private.alarme_rotina_envios where report_date = '2025-11-24'), 'pendente',
   'a fotografia da segunda fica pendente ate o envio');
 

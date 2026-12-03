@@ -164,3 +164,45 @@ test('Financeiro Catálogo abre a página, mas não usa nem lê a caixa de notas
     expect(tabela.ok(), await tabela.text()).toBe(true)
     expect(await tabela.json()).toEqual([])
   })
+
+const chavesDoRobo = ['43261195000000000199550010008200011982000013', '43261195000000000199550010008200021982000010']
+test('Financeiro vê as notas do robô e os motivos da espera após recarregar',
+  matriz('Financeiro JC', 'JC', 'permitido', 'Notas do robô na caixa'), async ({ page }) => {
+    test.setTimeout(90_000)
+    const acesso = await entrarComo(page, 'financeiroJc')
+    await page.goto('/contas-pagar')
+    const caixa = page.getByRole('region', { name: 'Notas recebidas', exact: true })
+    for (let visita = 0; visita < 2; visita++) {
+      await expect(caixa).toBeVisible({ timeout: 20_000 })
+      const aguardando = caixa.getByTestId('nfe-inbox-row').filter({ hasText: '[TESTE] Robô aguardando XML' })
+      const recusada = caixa.getByTestId('nfe-inbox-row').filter({ hasText: '[TESTE] Robô ciência recusada' })
+      for (const linha of [aguardando, recusada]) {
+        await expect(linha).toContainText('Veio da SEFAZ', { timeout: 20_000 })
+        await expect(linha).toContainText('Esperando o XML')
+        await expect(linha.getByRole('button', { name: 'Conferir', exact: true })).toHaveCount(0)
+      }
+      await expect(aguardando).toContainText('O robô busca o XML na SEFAZ a cada 2 horas.')
+      await expect(recusada).toContainText('A SEFAZ não liberou o XML desta nota: Recusa fictícia para o preview. Envie o arquivo à mão.')
+      if (visita === 0) await page.reload()
+    }
+    const resposta = await page.request.get(acesso.url + '/rest/v1/payable_nfe_inbox?select=nfe_key&nfe_key=in.(' + chavesDoRobo.join(',') + ')', {
+      headers: await cabecalhosDaSessao(page, acesso), maxRedirects: 0,
+    })
+    expect(resposta.ok(), await resposta.text()).toBe(true)
+    expect(await resposta.json()).toEqual(expect.arrayContaining(chavesDoRobo.map(nfe_key => ({ nfe_key }))))
+  })
+
+test('Perfil de catálogo não vê nem lê as notas do robô',
+  matriz('Financeiro Catalogo JC', 'JC', 'bloqueado', 'Notas do robô na caixa'), async ({ page }) => {
+    test.setTimeout(90_000)
+    const acesso = await entrarComo(page, 'financeiroCatalogoJc')
+    await page.goto('/contas-pagar')
+    await expect(page.locator('[data-caixa-notas="bloqueada"]')).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByText('[TESTE] Robô aguardando XML', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('[TESTE] Robô ciência recusada', { exact: true })).toHaveCount(0)
+    const resposta = await page.request.get(acesso.url + '/rest/v1/payable_nfe_inbox?select=nfe_key&nfe_key=in.(' + chavesDoRobo.join(',') + ')', {
+      headers: await cabecalhosDaSessao(page, acesso), maxRedirects: 0,
+    })
+    expect(resposta.ok(), await resposta.text()).toBe(true)
+    expect(await resposta.json()).toEqual([])
+  })

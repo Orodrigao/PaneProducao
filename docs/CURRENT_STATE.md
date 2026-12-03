@@ -693,8 +693,18 @@ disputavam um único banco de teste compartilhado.
   PAES & ART ou a antiga final 64). Cada chave entra uma vez, o XML original
   fica guardado sem apagar e o estado de cada nota sai das compras e dos
   rascunhos, nunca de clique. "Conferir" abre a importação de hoje com o XML;
-  nada vira conta a pagar sem confirmação. Ainda não há robô nem descarte de
-  nota cancelada pelo fornecedor (fases 1b e 2).
+  nada vira conta a pagar sem confirmação. Ainda não há descarte de nota
+  cancelada pelo fornecedor (fase 2).
+- robô de notas pela Focus NFe (fase 1b das notas direto da SEFAZ, PR #555,
+  03/12/2026): a cada 2 horas busca na Focus as NF-e recebidas pela RGF e pela
+  SF desde 01/11/2026, registra a ciência e baixa o XML; a nota entra na caixa
+  "Notas recebidas" com a marca "Veio da SEFAZ", primeiro só com o resumo e
+  depois com o XML. Nada vira conta a pagar sem o Conferir. O e-mail das 8h
+  ganhou o bloco "notas da SEFAZ" (busca parada, falha na busca e notas
+  esperando há 2 dias úteis). Só busca de fato depois que o Rodrigo guardar os
+  tokens da Focus; até lá o aviso diz "ainda não ligada". A fase 0 (consulta
+  pelo banco com certificado no cofre) sai numa mudança própria depois da
+  primeira busca real.
 
 ## Capacidades parciais
 

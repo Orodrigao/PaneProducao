@@ -49,3 +49,6 @@ jobs:
 
       - name: Publicar função de prova SEFAZ
         run: supabase functions deploy sefaz-prova --project-ref "$PROJECT_REF" --no-verify-jwt
+
+      - name: Publicar função do robô de notas da Focus
+        run: supabase functions deploy notas-focus --project-ref "$PROJECT_REF" --no-verify-jwt
