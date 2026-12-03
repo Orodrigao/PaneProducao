@@ -1,7 +1,7 @@
 -- Dados inteiramente fictícios; o seed pode estar presente. Nenhuma contagem depende de caixa vazia.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(211);
+select plan(212);
 do $$ begin
   perform set_config('test.robo_secret', (select decrypted_secret from vault.decrypted_secrets where name='notas_focus_cron_secret'), true);
 end; $$;
@@ -458,6 +458,9 @@ insert into private.nfe_robo_execucoes(id,iniciada_em,expira_em,finalizada_em,si
   ('98200000-0000-4000-8000-000000000013','2001-01-09T07:00-03','2001-01-09T07:05-03','2001-01-09T07:05-03','interrompida');
 select is((select estado from private.alarme_notas_recebidas('2001-01-09T08:00:00-03:00') where rotina='notas_busca'),
   'atrasada', 'rodada interrompida recente não elimina alerta de busca parada');
+-- As rodadas auxiliares saem para os cenários seguintes partirem só da rodada 010.
+delete from private.nfe_robo_resultados where execucao_id='98200000-0000-4000-8000-000000000012';
+delete from private.nfe_robo_execucoes where id in ('98200000-0000-4000-8000-000000000012','98200000-0000-4000-8000-000000000013');
 
 insert into private.nfe_robo_execucoes(id,iniciada_em,expira_em,finalizada_em,situacao) values
   ('98200000-0000-4000-8000-000000000010','2001-01-09T07:00-03','2001-01-09T07:05-03','2001-01-09T07:01-03','concluida');
@@ -613,6 +616,8 @@ select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), 
   '55800425000177', jsonb_build_array(pg_temp.robo_doc(26,20) || '{"situacao":"cancelada"}'::jsonb));
 select is(public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
   '55800425000177', jsonb_build_array(pg_temp.robo_doc(26,19)))->>'na_caixa', '0', 'versão autorizada antiga não cria resumo após cancelamento');
+select is(public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(26,20)))->>'na_caixa', '0', 'mesma versão chegando autorizada não cria resumo após cancelamento');
 reset role;
 select ok(exists (select 1 from private.nfe_robo_notas where chave=(select chave from robo_fixture where n=26) and versao=20 and situacao='cancelada')
   and not exists (select 1 from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=26)),

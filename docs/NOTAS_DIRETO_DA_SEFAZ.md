@@ -373,8 +373,10 @@ O e-mail diário ganha o bloco "notas da SEFAZ", com três linhas:
 
 - **Busca de notas da SEFAZ**: atrasada quando uma empresa passou mais de 6
   horas sem uma busca boa ou quando nenhuma rodada do robô terminou nas
-  últimas 6 horas. Antes dos tokens serem guardados, aparece como "ainda não
-  ligada", sem disparar o aviso.
+  últimas 6 horas. Antes dos tokens serem guardados, enquanto as rodadas
+  terminam, aparece como "ainda não ligada", sem disparar o aviso. Se as
+  rodadas param de terminar, o aviso aparece mesmo sem tokens: o defeito é do
+  próprio robô.
 - **Falha na busca de notas**: a Focus recusou o token (troque o token, passo 6)
   ou a busca falhou em duas rodadas seguidas.
 - **Notas recebidas para conferir**: notas esperando conferência ou sem XML há
@@ -385,8 +387,8 @@ O e-mail diário ganha o bloco "notas da SEFAZ", com três linhas:
 
 - **Parar o robô:** apague os dois segredos `FOCUS_NFE_TOKEN_RGF` e
   `FOCUS_NFE_TOKEN_SF` na Supabase. Se uma rodada estiver em andamento, ela
-  termina normalmente, em no máximo uns 2 minutos; a partir da rodada
-  seguinte o robô não consulta mais a Focus. A caixa manual continua
+  ainda pode consultar a Focus por no máximo uns 2 minutos; a partir da
+  rodada seguinte, duas horas depois, o robô não consulta mais a Focus. A caixa manual continua
   funcionando e o e-mail das 8h passa a dizer "ainda não ligada".
 - **Token vazado ou trocado:** gere outro token no painel da Focus e troque o
   valor do segredo com o mesmo nome. Não crie segredo com outro nome.

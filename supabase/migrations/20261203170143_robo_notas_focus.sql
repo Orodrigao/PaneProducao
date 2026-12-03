@@ -120,7 +120,7 @@ language plpgsql security definer set search_path = '' as $$
 <<pagina>>
 declare
   doc jsonb; chave text; versao bigint; maior bigint := 0; anterior bigint; empresa text;
-  situacao text; manifestacao text; completa boolean; nome text; emitente text; emissao timestamptz; valor numeric(12,2);
+  situacao text; efetiva text; manifestacao text; completa boolean; nome text; emitente text; emissao timestamptz; valor numeric(12,2);
   novas integer := 0; atualizadas integer := 0; na_caixa integer := 0; ignoradas integer := 0; quantidade integer;
 begin
   if not private.notas_focus_segredo_valido(p_secret) then
@@ -192,7 +192,9 @@ begin
       end if;
     end if;
     -- Campos de resumo ruins não perdem o controle da chave nem prendem o cursor.
-    if situacao = 'autorizada' and (quantidade > 0 or anterior = versao) then
+    -- Só a versão guardada decide: repetição da mesma versão com outra situação não cria resumo.
+    select n.situacao into efetiva from private.nfe_robo_notas n where n.chave = pagina.chave;
+    if efetiva = 'autorizada' and (quantidade > 0 or anterior = versao) then
       if nome is null or emissao is null or valor is null then ignoradas := ignoradas + 1;
       else
         insert into public.payable_nfe_inbox(nfe_key, recipient_cnpj, emitter_cnpj, nfe_number, nfe_series,
