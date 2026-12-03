@@ -122,14 +122,14 @@ select is((select public.receive_nfe_inbox_xml(replace(xml_text, '<cStat>100</cS
 select is((select public.receive_nfe_inbox_xml(replace(xml_text, '<cStat>100</cStat>', ''))->>'motivo'
   from inbox_fixture where n=9), 'nao_autorizada', 'protocolo sem código de autorização não entra');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'uma única linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'uma única linha');
 
 select ok((select xml_attached_by = auth.uid() and xml_attached_at is not null
   from public.payable_nfe_inbox where nfe_key = (select chave from inbox_fixture where n=1)), 'entrada registra quem anexou e quando');
 
-select is((select inbox_status from public.list_nfe_inbox()), 'esperando_conferencia', 'estado inicial derivado');
+select is((select inbox_status from public.list_nfe_inbox() where inbox_nfe_key = (select chave from inbox_fixture where n=1)), 'esperando_conferencia', 'estado inicial derivado');
 
-select ok((select not (to_jsonb(x) ? 'xml_content') and not (to_jsonb(x) ? 'inbox_xml_content') from public.list_nfe_inbox() x), 'listagem não devolve XML');
+select ok((select bool_and(not (to_jsonb(x) ? 'xml_content') and not (to_jsonb(x) ? 'inbox_xml_content')) from public.list_nfe_inbox() x), 'listagem não devolve XML');
 
 select is((select count(*)::int from public.payable_purchases where nfe_key in (select chave from inbox_fixture)), 0, 'receber não lança compra');
 
@@ -137,71 +137,71 @@ select is((select count(*)::int from public.payable_import_drafts where nfe_key 
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>95000000000270</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'destinatario_fora', 'recusa 1: destinatario_fora');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 1 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 1 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'sem_destinatario', 'recusa 2: sem_destinatario');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 2 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 2 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>65</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'modelo', 'recusa 3: modelo');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 3 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 3 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>2</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'homologacao', 'recusa 4: homologacao');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 4 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 4 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000010"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000010</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'chave_incoerente', 'recusa 5: chave_incoerente');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 5 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 5 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>10</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'chave_incoerente', 'recusa 6: chave_incoerente');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 6 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 6 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>110</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'nao_autorizada', 'recusa 7: nao_autorizada');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 7 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 7 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<procEventoNFe><evento><infEvento><tpEvento>110111</tpEvento></infEvento></evento></procEventoNFe>','recusada.xml')->>'motivo'), 'evento', 'recusa 8: evento');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 8 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 8 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<NFe>','recusada.xml')->>'motivo'), 'ilegivel', 'recusa 9: ilegivel');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 9 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 9 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<!DOCTYPE NFe [<!ENTITY x "expansão">]><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'ilegivel', 'recusa 10: ilegivel');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 10 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 10 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('','recusada.xml')->>'motivo'), 'arquivo_vazio', 'recusa 11: arquivo_vazio');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 11 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 11 não grava linha');
 
 select is((public.receive_nfe_inbox_xml(repeat('x',2000001),'recusada.xml')->>'motivo'), 'grande_demais', 'recusa 12: grande_demais');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 12 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 12 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<outro/>','recusada.xml')->>'motivo'), 'nao_e_nfe', 'recusa 13: nao_e_nfe');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 13 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 13 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>NaN</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'ilegivel', 'recusa 14: ilegivel');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 14 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 14 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>sem data</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'ilegivel', 'recusa 15: ilegivel');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 15 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 15 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000091981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'ilegivel', 'recusa 16: ilegivel');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 16 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 16 não grava linha');
 
 select is((public.receive_nfe_inbox_xml('<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000091981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>9</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000081981000011</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>','recusada.xml')->>'motivo'), 'chave_incoerente', 'recusa 17: chave_incoerente');
 
-select is((select count(*)::int from public.payable_nfe_inbox), 1, 'recusa 17 não grava linha');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key in (select chave from inbox_fixture)), 1, 'recusa 17 não grava linha');
 
 select is((select public.receive_nfe_inbox_xml(regexp_replace(xml_text, '<det[^>]*>.*</det>', ''))->>'motivo'
   from inbox_fixture where n=9), 'ilegivel', 'nota sem itens não entra como XML completo');

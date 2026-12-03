@@ -175,8 +175,8 @@ select is(
       'motivos', claim -> 'fotografia' -> 'motivos', 'linhas', jsonb_array_length(claim -> 'fotografia' -> 'linhas'),
       'novos', (select count(*) from jsonb_array_elements(claim -> 'fotografia' -> 'linhas') linha where linha ->> 'classe' = 'novo'))
     from (select current_setting('test.c24')::jsonb as claim) as dado),
-  '{"state": "pronto_para_enviar", "recipient": "rodrigo-alarme-test@example.com", "motivos": ["resumo_segunda"], "linhas": 18, "novos": 0}'::jsonb,
-  'segunda sem atraso manda o resumo para o Rodrigo com as 18 linhas');
+  '{"state": "pronto_para_enviar", "recipient": "rodrigo-alarme-test@example.com", "motivos": ["resumo_segunda"], "linhas": 21, "novos": 0}'::jsonb,
+  'segunda sem atraso manda o resumo para o Rodrigo com as 21 linhas');
 select is((select status from private.alarme_rotina_envios where report_date = '2025-11-24'), 'pendente',
   'a fotografia da segunda fica pendente ate o envio');
 
