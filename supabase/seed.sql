@@ -2457,8 +2457,10 @@ delete from public.romaneio_items where romaneio_id::text like '98410000-%';
 delete from public.romaneios where id::text like '98410000-%';
 
 insert into public.customers (id, name, contact, payment_term_days, default_tier_id, active)
+-- Sem tabela padrao, como o cliente Buck do seed: a cobranca le a Tabela BUCK
+-- direto, e os testes antigos da Buck apagam e recriam essa tabela.
 values ('98410000-0000-4000-8000-000000000001', '[TESTE] Comprador JA', 'ja@exemplo.invalid',
-  7, private.buck_tier_id(), true)
+  7, null, true)
 on conflict (id) do update set name = excluded.name, contact = excluded.contact,
   payment_term_days = excluded.payment_term_days, default_tier_id = excluded.default_tier_id, active = true;
 insert into public.lojas_cliente (id, destination_code, name, customer_id, finance_category_id, origin, starts_on, enabled)
