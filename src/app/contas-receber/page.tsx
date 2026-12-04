@@ -16,6 +16,7 @@ import {
   loadReceivableCustomers,
   loadPjOrdersToBill,
   loadReceivables,
+  isLojaClienteOrigin,
   parseDueDateInput,
   reverseReceivableReceipt,
   splitReceivable,
@@ -29,7 +30,7 @@ import {
 } from '@/lib/receivables'
 import {
   loadBuckReceivableDetails,
-  loadBuckWeeksToBill,
+  loadLojaClienteWeeksToBill,
   type BuckReceivableDetail,
   type BuckWeekToBillRow,
 } from '@/lib/buckWeeklyBilling'
@@ -60,7 +61,7 @@ export default function ContasReceberPage() {
         loadFinanceAccounts(),
         loadPjOrdersToBill(),
         discoverPjFlowPilot(),
-        loadBuckWeeksToBill(),
+        loadLojaClienteWeeksToBill(),
       ])
       setPjFlows(flows)
       setReceivables(rows)
@@ -69,7 +70,7 @@ export default function ContasReceberPage() {
       setPjOrdersToBill(pjRows)
       setBuckWeeks(buckRows)
       // De onde saiu o valor de cada cobrança da Buck: romaneios e ajustes.
-      setBuckDetails(await loadBuckReceivableDetails(rows.filter(row => row.origin === 'romaneio_ex').map(row => row.id)))
+      setBuckDetails(await loadBuckReceivableDetails(rows.filter(row => isLojaClienteOrigin(row.origin)).map(row => row.id)))
     } catch (loadError) {
       console.error(loadError)
       setError('Não foi possível carregar as cobranças. Confira sua permissão e tente novamente.')
@@ -186,7 +187,7 @@ export default function ContasReceberPage() {
         <header className="ps-header">
           <div className="ps-wordmark">
             <div className="ps-mark"><HandCoins size={18} /></div>
-            <div className="ps-brand"><b>Contas a receber</b><span>Clientes PJ e Buck · quem deve e quanto</span></div>
+            <div className="ps-brand"><b>Contas a receber</b><span>Clientes PJ e lojas clientes · quem deve e quanto</span></div>
           </div>
           <button className="ps-iconbtn" onClick={() => void load()} aria-label="Atualizar cobranças" title="Atualizar"><RefreshCw size={17} /></button>
         </header>
@@ -214,7 +215,7 @@ export default function ContasReceberPage() {
 
           <PjOrdersToBillPanel orders={pjOrdersToBill} onBilled={load} />
 
-          <BuckWeeksToBillPanel weeks={buckWeeks} onBilled={load} />
+          <BuckWeeksToBillPanel weeks={buckWeeks} onBilled={load} loading={loading} loadError={error} />
 
           {showForm ? (
             <ReceivableForm

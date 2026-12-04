@@ -195,3 +195,58 @@ describe('limites iguais aos da migration', () => {
     expect(ultima).toContain(`abs(v_valor) > ${BUCK_MAX_ADJUSTMENT_AMOUNT}`)
   })
 })
+
+
+describe('lojas clientes', () => {
+  it('duas lojas na mesma semana tem identidades diferentes', async () => {
+    const { lojaClienteWeekKey } = await import('./buckWeeklyBilling')
+    expect(lojaClienteWeekKey({ loja_cliente_id: 'ja', period_start: '2026-11-02' }))
+      .not.toBe(lojaClienteWeekKey({ loja_cliente_id: 'ex', period_start: '2026-11-02' }))
+  })
+
+  it('o site antes da migration preserva as semanas da EX e usa a confirmacao antiga', async () => {
+    const { loadLojaClienteWeeksToBill } = await import('./buckWeeklyBilling')
+    vi.mocked(supabase.rpc)
+      .mockResolvedValueOnce({ data: null, error: { code: 'PGRST202', message: 'function list_loja_cliente_weeks_to_bill not found' } } as never)
+      .mockResolvedValueOnce({ data: [{ period_start: '2026-08-31', period_end: '2026-09-06', amount: 280, composicao: 'legado' }], error: null } as never)
+      .mockResolvedValueOnce({ data: 'cobranca-ex', error: null } as never)
+    const [week] = await loadLojaClienteWeeksToBill()
+    expect(week.amount).toBe(280)
+    expect(week.loja_cliente_id).toBeUndefined()
+    await createBuckWeeklyReceivable(week, [], 'req-ex')
+    expect(supabase.rpc).toHaveBeenLastCalledWith('create_buck_weekly_receivable', expect.objectContaining({ p_composicao_conferencia: 'legado' }))
+  })
+
+  it('JA envia sua identidade na previa e confirmacao, nunca a RPC da EX', async () => {
+    const { loadLojaClienteWeeksToBill, loadBuckWeekLines } = await import('./buckWeeklyBilling')
+    vi.mocked(supabase.rpc)
+      .mockResolvedValueOnce({ data: [{ loja_cliente_id: 'ja', loja_nome: 'Loja JA (cliente)', destination_code: 'JA', period_start: '2026-11-04', period_end: '2026-11-08', amount: '20', composicao: 'ja-hash' }], error: null } as never)
+      .mockResolvedValueOnce({ data: [], error: null } as never)
+      .mockResolvedValueOnce({ data: 'cobranca-ja', error: null } as never)
+    const [week] = await loadLojaClienteWeeksToBill()
+    expect(week).toMatchObject({ loja_cliente_id: 'ja', amount: 20 })
+    await loadBuckWeekLines(week)
+    expect(supabase.rpc).toHaveBeenLastCalledWith('preview_loja_cliente_week', { p_loja_cliente_id: 'ja', p_de: '2026-11-04', p_ate: '2026-11-08' })
+    await createBuckWeeklyReceivable(week, [], 'req-ja')
+    expect(supabase.rpc).toHaveBeenLastCalledWith('create_loja_cliente_weekly_receivable', expect.objectContaining({ p_loja_cliente_id: 'ja', p_composicao_conferencia: 'ja-hash', p_total_romaneios_conferencia: 20 }))
+  })
+
+  it('erro de permissao nao tenta a RPC antiga nem esconde o motivo', async () => {
+    const { loadLojaClienteWeeksToBill } = await import('./buckWeeklyBilling')
+    vi.mocked(supabase.rpc).mockResolvedValueOnce({ data: null, error: { code: '42501', message: 'permission denied in list_loja_cliente_weeks_to_bill' } } as never)
+    await expect(loadLojaClienteWeeksToBill()).rejects.toMatchObject({ code: '42501' })
+    expect(supabase.rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('funcao interna ausente nao e confundida com a janela do deploy', async () => {
+    const { loadLojaClienteWeeksToBill } = await import('./buckWeeklyBilling')
+    vi.mocked(supabase.rpc).mockResolvedValueOnce({ data: null, error: { code: '42883', message: 'function private.motor_inexistente does not exist' } } as never)
+    await expect(loadLojaClienteWeeksToBill()).rejects.toMatchObject({ code: '42883' })
+    expect(supabase.rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it('bloqueio JA leva ao romaneio da loja, sem indicar Fechamento EX', () => {
+    expect(buckWeekBlock({ destination_code: 'JA', amount: 10, linhas: 1, problemas: ['suspicious_quantity'] }))
+      .toMatchObject({ href: '/romaneio', label: 'Abrir Romaneio JA' })
+  })
+})

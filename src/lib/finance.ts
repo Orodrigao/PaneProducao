@@ -634,7 +634,7 @@ export async function reverseFinanceEntry(entryId: string, reason: string, reque
  * aplicativos pelo Fechamento de caixa. O banco recusa o avulso para evitar
  * contar a receita duas vezes; os formulários também não oferecem a categoria.
  */
-export const RECEIVABLE_ONLY_CATEGORY_KEYS: readonly string[] = ['buck_ex', 'venda_balcao', 'ifood', 'food99']
+export const RECEIVABLE_ONLY_CATEGORY_KEYS: readonly string[] = ['buck_ex', 'loja_ja_cliente', 'venda_balcao', 'ifood', 'food99']
 
 export function categoryAcceptsManualEntry(category: Pick<FinanceCategoryRow, 'key' | 'nature'>): boolean {
   return category.nature !== 'transferencia' && !RECEIVABLE_ONLY_CATEGORY_KEYS.includes(category.key)

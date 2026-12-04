@@ -674,3 +674,21 @@ describe('regra do vencimento no banco', () => {
     expect(corpo).toContain('perform private.lock_financial_request(p_request_id);')
   })
 })
+
+
+describe('recebimento de loja cliente JA', () => {
+  it('recusa acima do saldo, tambem antes da migration da regra', () => {
+    const row = cobranca({ origin: 'romaneio_ja', amount: 100 })
+    expect(fallbackExcessRule(row.origin)).toEqual({ mode: 'recusa_buck', orderExcessCap: 0 })
+    expect(validateReceivablePaymentDraft({ ...defaultPaymentDraft(row), receivedAmount: '100,01', receivedDate: HOJE, accountKey: 'banco' }, row, HOJE))
+      .toContain('Esta cobrança da loja cliente tem')
+  })
+
+  it('a origem identifica JA e continua distinguindo a Buck', async () => {
+    const { RECEIVABLE_ORIGIN_LABELS, isLojaClienteOrigin } = await import('./receivables')
+    expect(RECEIVABLE_ORIGIN_LABELS.romaneio_ja).toBe('Romaneio da Loja JA (cliente)')
+    expect(isLojaClienteOrigin('romaneio_ja')).toBe(true)
+    expect(isLojaClienteOrigin('romaneio_ex')).toBe(true)
+    expect(isLojaClienteOrigin('pedido_pj')).toBe(false)
+  })
+})

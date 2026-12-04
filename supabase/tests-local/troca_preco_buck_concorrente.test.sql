@@ -420,6 +420,106 @@ select is(
   '2026-09-21 64.00 -> 72.00 | 2026-10-05 40.00 -> 45.00',
   'E: a semana que entrou na conta no meio aparece (5 x 8,00 -> 5 x 9,00)');
 
+
+-- F/G. Confirmacao semanal JA e troca usam a mesma trava da EX.
+-- Acrescimo: os cenarios A-E acima permanecem intactos.
+create function pg_temp.limpar_cliente() returns void language sql as $f$
+  select extensions.dblink_exec('pr511_setup', $remote$
+    delete from public.receivables where request_id::text like '98430000-%';
+    delete from public.romaneio_items where romaneio_id::text like '98430000-%';
+    delete from public.romaneios where id::text like '98430000-%';
+  $remote$);
+$f$;
+select pg_temp.limpar_cliente();
+select extensions.dblink_exec('pr511_setup', $remote$
+  insert into public.romaneios(id,destination_id,record_date,trip_number,status,created_by)
+  select fixture.id,destino.id,date_trunc('week',private.data_na_padaria())::date + fixture.deslocamento,
+    83,'enviado','[TESTE] Concorrencia loja cliente'
+  from (values ('98430000-0000-4000-8000-000000000001'::uuid,-13),
+    ('98430000-0000-4000-8000-000000000002'::uuid,-6)) fixture(id,deslocamento)
+  join public.destinations destino on upper(destino.code)='JA';
+  insert into public.romaneio_items(id,romaneio_id,product_id,product_source,product_name,qty_sent)
+  values ('98430000-0000-4000-8000-000000000011','98430000-0000-4000-8000-000000000001',
+    'teste-pr511-concorrencia','bread','[TESTE] Pao Concorrencia PR 511',10),
+    ('98430000-0000-4000-8000-000000000012','98430000-0000-4000-8000-000000000002',
+    'teste-pr511-concorrencia','bread','[TESTE] Pao Concorrencia PR 511',10);
+$remote$);
+
+select pg_temp.preparar('pr511_segunda','pr511-cobranca-segunda');
+select set_config('teste.f_semana',(select valor from extensions.dblink('pr511_segunda',$q$
+  select to_jsonb(semana)::text from public.list_loja_cliente_weeks_to_bill() semana
+  where loja_cliente_id='ja' and period_start=date_trunc('week',private.data_na_padaria())::date-14$q$)
+  as resposta(valor text)),true);
+
+-- F: confirmacao primeiro. A troca espera e depois recusa pela JA cobrada.
+select pg_temp.fechar_portao();
+select pg_temp.preparar('pr511_primeira','pr511-cobranca-primeira');
+select extensions.dblink_send_query('pr511_primeira', $q$
+  select public.create_loja_cliente_weekly_receivable('ja','98430000-0000-4000-8000-000000000031',
+    semana.period_start,semana.period_end,semana.amount,semana.composicao)::text
+  from public.list_loja_cliente_weeks_to_bill() semana
+  where semana.loja_cliente_id='ja'
+    and semana.period_start=date_trunc('week',private.data_na_padaria())::date-14
+$q$);
+select ok(pg_temp.parou_em_trava('primeira'),'F: JA calculou e parou antes de gravar');
+select pg_temp.preparar('pr511_segunda','pr511-troca-segunda');
+select extensions.dblink_send_query('pr511_segunda',format($q$
+  select public.trocar_preco_buck('98300000-0000-4000-8000-0000000000a1',9,'un',
+    date_trunc('week',private.data_na_padaria())::date-13,'reajuste_combinado','corrida F',%s)::text
+$q$,pg_temp.versao_agora()));
+select set_config('pr511.durante',pg_temp.segunda_enquanto_portao(),true);
+select pg_temp.abrir_portao();
+select pg_temp.colher('F',current_setting('pr511.durante'));
+select is((select durante_portao from pr511_resultado where corrida='F' and conexao='segunda'),
+  'esperando','F: troca espera a trava de JA, comum a todas as lojas');
+select is((select erro from pr511_resultado where corrida='F' and conexao='primeira'), 'OK','F: cobranca JA persistiu');
+select ok((select erro like '%já entrou numa cobrança%' from pr511_resultado where corrida='F' and conexao='segunda'),
+  'F: troca recusada pela semana JA, sem cobranca EX nesta semana');
+select is(pg_temp.ler($q$select amount::text from public.receivables where request_id='98430000-0000-4000-8000-000000000031'$q$),
+  ((current_setting('teste.f_semana')::jsonb->>'amount')::numeric)::numeric(12,2)::text,
+  'F: JA permanece com o total conferido antes da troca, incluindo demais produtos do seed');
+
+-- G: troca primeiro. A tela tinha o preco antigo; apos esperar a confirmacao
+-- recusa a conferencia antiga e pede nova leitura, em vez de gravar preco velho.
+select set_config('teste.g_semana',(select valor from extensions.dblink('pr511_segunda',$q$
+  select to_jsonb(semana)::text from public.list_loja_cliente_weeks_to_bill() semana
+  where loja_cliente_id='ja' and period_start=date_trunc('week',private.data_na_padaria())::date-7$q$)
+  as resposta(valor text)),true);
+select pg_temp.fechar_portao();
+select pg_temp.preparar('pr511_primeira','pr511-troca-primeira');
+select extensions.dblink_send_query('pr511_primeira',format($q$
+  select public.trocar_preco_buck('98300000-0000-4000-8000-0000000000a1',10,'un',
+    date_trunc('week',private.data_na_padaria())::date-6,'reajuste_combinado','corrida G',%s)::text
+$q$,pg_temp.versao_agora()));
+select ok(pg_temp.parou_em_trava('primeira'),'G: troca parou depois de pegar as travas');
+select pg_temp.preparar('pr511_segunda','pr511-cobranca-segunda');
+select extensions.dblink_send_query('pr511_segunda',format($q$
+  select public.create_loja_cliente_weekly_receivable('ja','98430000-0000-4000-8000-000000000032',
+    %L,%L,%L,%L)::text
+$q$,current_setting('teste.g_semana')::jsonb->>'period_start',current_setting('teste.g_semana')::jsonb->>'period_end',
+  current_setting('teste.g_semana')::jsonb->>'amount',current_setting('teste.g_semana')::jsonb->>'composicao'));
+select set_config('pr511.durante',pg_temp.segunda_enquanto_portao(),true);
+select pg_temp.abrir_portao();
+select pg_temp.colher('G',current_setting('pr511.durante'));
+select is((select durante_portao from pr511_resultado where corrida='G' and conexao='segunda'),
+  'esperando','G: confirmacao JA espera a troca');
+select is((select erro from pr511_resultado where corrida='G' and conexao='primeira'), 'OK','G: troca gravou');
+select ok((select erro like '%Nada foi cobrado. Atualize a tela%' from pr511_resultado where corrida='G' and conexao='segunda'),
+  'G: conferencia com preco antigo recusada depois de esperar');
+select is(pg_temp.ler($q$select count(*)::text from public.receivables where request_id='98430000-0000-4000-8000-000000000032'$q$),
+  '0','G: nao ficou cobranca pelo preco velho');
+select pg_temp.preparar('pr511_segunda','pr511-cobranca-segunda');
+select is((select valor from extensions.dblink('pr511_segunda',$q$
+  select public.create_loja_cliente_weekly_receivable('ja','98430000-0000-4000-8000-000000000032',
+    semana.period_start,semana.period_end,semana.amount,semana.composicao)::text
+  from public.list_loja_cliente_weeks_to_bill() semana where semana.loja_cliente_id='ja'
+    and semana.period_start=date_trunc('week',private.data_na_padaria())::date-7$q$) as resposta(valor text)) is not null,
+  true,'G: depois de nova conferencia JA confirma');
+select is(pg_temp.ler($q$select amount::text from public.receivables where request_id='98430000-0000-4000-8000-000000000032'$q$),
+  ((current_setting('teste.g_semana')::jsonb->>'amount')::numeric+20)::numeric(12,2)::text,
+  'G: nova cobranca soma 20 reais da troca de 8 para 10 nas dez unidades do produto, preservando o restante');
+select pg_temp.limpar_cliente();
+
 -- Limpeza ---------------------------------------------------------------------
 
 select pg_temp.limpar();

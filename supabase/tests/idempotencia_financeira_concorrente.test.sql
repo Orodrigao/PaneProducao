@@ -67,6 +67,7 @@ select is(
     'create_buck_weekly_receivable',
     'create_finance_entry',
     'create_finance_transfer',
+    'create_loja_cliente_weekly_receivable',
     'create_manual_payable',
     'create_manual_receivable',
     'create_pj_order_atomic',
@@ -108,6 +109,7 @@ with expected(name) as (
     'create_finance_transfer',
     'create_manual_payable',
     'create_manual_receivable',
+    'create_loja_cliente_weekly_receivable',
     'create_receivable_from_romaneio',
     'create_xml_payable',
     'record_receivable_receipt',
@@ -140,8 +142,8 @@ select is(
           < strpos(definition, 'pg_advisory_xact_lock')
       )
   ),
-  18,
-  'as 18 RPCs mapeadas travam o request antes das regras especificas'
+  19,
+  'as 19 RPCs mapeadas travam o request antes das regras especificas'
 );
 
 select * from finish();
