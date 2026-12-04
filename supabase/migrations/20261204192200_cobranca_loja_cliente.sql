@@ -568,9 +568,11 @@ begin
         || '. Nada foi cobrado. Atualize a tela e confira a semana.';
   end if;
 
+  -- O CASE fica entre parenteses: sem eles o PL/pgSQL corta a condicao do IF
+  -- no primeiro THEN, que e o do CASE.
   if p_composicao_conferencia is null
-     or p_composicao_conferencia <> case when p_legacy then private.buck_hash_composicao(v_detalhe)
-       else private.loja_cliente_hash_composicao(v_loja.id, v_detalhe) end then
+     or p_composicao_conferencia <> (case when p_legacy then private.buck_hash_composicao(v_detalhe)
+       else private.loja_cliente_hash_composicao(v_loja.id, v_detalhe) end) then
     raise exception using errcode = '22023',
       message = 'Os romaneios desta semana mudaram depois que a tela abriu. Nada foi cobrado. Atualize a tela e confira de novo.';
   end if;

@@ -59,6 +59,9 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled, loading = false,
   const summary = useMemo(() => summarizeBuckWeek(openWeek?.amount ?? 0, drafts), [openWeek, drafts])
   const totalWeeks = useMemo(() => weeks.reduce((sum, week) => sum + week.amount, 0), [weeks])
 
+  // Sem semana a cobrar o quadro some, como antes: nao vira cartao vazio fixo.
+  if (weeks.length === 0) return null
+
   async function loadLines(week: BuckWeekToBillRow) {
     loadSeqRef.current += 1
     const carga = loadSeqRef.current
@@ -167,7 +170,6 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled, loading = false,
       <div className="ps-list" style={{ marginTop: 10 }}>
         {loading && <p className="ps-hint">Carregando semanas a cobrar...</p>}
         {!loading && loadError && <p className="ps-alert error" role="alert">{loadError}</p>}
-        {!loading && !loadError && weeks.length === 0 && <p className="ps-hint">Nenhuma semana a cobrar.</p>}
         {(!loading && !loadError ? weeks : []).map(week => {
           const block = buckWeekBlock(week)
           const isOpen = lojaClienteWeekKey(week) === openStart
