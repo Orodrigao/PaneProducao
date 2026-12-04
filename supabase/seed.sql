@@ -2452,6 +2452,11 @@ delete from public.finance_entries where source = 'contas_receber' and source_re
     select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001'));
 delete from public.receivable_receipts where receivable_id in (
   select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001');
+-- Linhas e ajustes seguram a cobranca (on delete restrict): saem antes dela.
+delete from public.receivable_romaneio_lines where receivable_id in (
+  select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001');
+delete from public.receivable_adjustments where receivable_id in (
+  select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001');
 delete from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001';
 delete from public.romaneio_items where romaneio_id::text like '98410000-%';
 delete from public.romaneios where id::text like '98410000-%';

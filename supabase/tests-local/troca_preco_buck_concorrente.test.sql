@@ -425,6 +425,10 @@ select is(
 -- Acrescimo: os cenarios A-E acima permanecem intactos.
 create function pg_temp.limpar_cliente() returns void language sql as $f$
   select extensions.dblink_exec('pr511_setup', $remote$
+    delete from public.receivable_romaneio_lines where receivable_id in (
+      select id from public.receivables where request_id::text like '98430000-%');
+    delete from public.receivable_adjustments where receivable_id in (
+      select id from public.receivables where request_id::text like '98430000-%');
     delete from public.receivables where request_id::text like '98430000-%';
     delete from public.romaneio_items where romaneio_id::text like '98430000-%';
     delete from public.romaneios where id::text like '98430000-%';
