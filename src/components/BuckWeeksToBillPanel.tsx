@@ -10,6 +10,8 @@ import {
   buckAdjustmentAmount,
   buckWeekBlock,
   buckWeekLabel,
+  lojaClienteWeekKey,
+  lojaClienteWeekName,
   createBuckWeeklyReceivable,
   emptyBuckAdjustmentDraft,
   loadBuckWeekLines,
@@ -26,6 +28,8 @@ import { showToast } from '@/lib/utils'
 interface BuckWeeksToBillPanelProps {
   weeks: BuckWeekToBillRow[]
   onBilled: () => Promise<void> | void
+  loading?: boolean
+  loadError?: string | null
 }
 
 const KINDS: BuckAdjustmentKind[] = ['produto_sem_romaneio', 'preco_combinado', 'acerto']
@@ -34,12 +38,13 @@ function formatQuantity(value: number, unit: string): string {
   return `${value.toLocaleString('pt-BR', { maximumFractionDigits: 3 })} ${unit}`
 }
 
-export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBillPanelProps) {
+export default function BuckWeeksToBillPanel({ weeks, onBilled, loading = false, loadError = null }: BuckWeeksToBillPanelProps) {
   const router = useRouter()
   const [openStart, setOpenStart] = useState<string | null>(null)
   const [lines, setLines] = useState<BuckWeekLine[]>([])
   const [linesState, setLinesState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [drafts, setDrafts] = useState<BuckAdjustmentDraft[]>([])
+  const [linesError, setLinesError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   // Um identificador por semana aberta: se a conexão cair depois de gravar, a
@@ -50,10 +55,11 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
   // uma abertura anterior da MESMA semana, é descartada.
   const loadSeqRef = useRef(0)
 
-  const openWeek = weeks.find(week => week.period_start === openStart) ?? null
+  const openWeek = weeks.find(week => lojaClienteWeekKey(week) === openStart) ?? null
   const summary = useMemo(() => summarizeBuckWeek(openWeek?.amount ?? 0, drafts), [openWeek, drafts])
   const totalWeeks = useMemo(() => weeks.reduce((sum, week) => sum + week.amount, 0), [weeks])
 
+  // Sem semana a cobrar o quadro some, como antes: nao vira cartao vazio fixo.
   if (weeks.length === 0) return null
 
   async function loadLines(week: BuckWeekToBillRow) {
@@ -61,6 +67,7 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
     const carga = loadSeqRef.current
     setLines([])
     setLinesState('loading')
+    setLinesError(null)
     try {
       const rows = await loadBuckWeekLines(week)
       if (loadSeqRef.current !== carga) return
@@ -70,12 +77,13 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
       console.error(loadError)
       if (loadSeqRef.current !== carga) return
       setLinesState('error')
+      setLinesError(getReceivableErrorMessage(loadError, 'Não foi possível carregar os produtos da semana.'))
     }
   }
 
   async function openDetail(week: BuckWeekToBillRow) {
     if (saving) return
-    setOpenStart(week.period_start)
+    setOpenStart(lojaClienteWeekKey(week))
     setDrafts([])
     setError(null)
     requestIdRef.current = crypto.randomUUID()
@@ -130,12 +138,12 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
       return
     }
     const label = buckWeekLabel(openWeek).toLowerCase()
-    if (!window.confirm(`Gerar a cobrança da Buck da ${label} no valor de ${formatReceivableMoney(summary.total)}?`)) return
+    if (!window.confirm(`Gerar a cobrança de ${lojaClienteWeekName(openWeek)} da ${label} no valor de ${formatReceivableMoney(summary.total)}?`)) return
 
     setSaving(true)
     try {
       await createBuckWeeklyReceivable(openWeek, drafts, requestIdRef.current)
-      showToast('Cobrança da Buck gerada. Ela está na lista de cobranças.')
+      showToast('Cobrança de ' + lojaClienteWeekName(openWeek) + ' gerada. Ela está na lista de cobranças.')
       loadSeqRef.current += 1
       setOpenStart(null)
       setDrafts([])
@@ -143,7 +151,7 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
       await onBilled()
     } catch (billError) {
       console.error(billError)
-      setError(getReceivableErrorMessage(billError, 'Não foi possível gerar a cobrança da Buck.'))
+      setError(getReceivableErrorMessage(billError, 'Não foi possível gerar a cobrança.'))
     } finally {
       setSaving(false)
     }
@@ -153,21 +161,23 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
     <section className="ps-card" style={{ marginTop: 14, borderColor: 'var(--honey-deep)' }}>
       <div className="ps-card-head">
         <div>
-          <b>Semanas da Buck a cobrar</b>
+          <b>{weeks.some(week => week.loja_cliente_id && week.loja_cliente_id !== 'ex') ? 'Semanas das lojas clientes a cobrar' : 'Semanas da Buck a cobrar'}</b>
           <small>{weeks.length} semana(s) · {formatReceivableMoney(totalWeeks)} nos romaneios</small>
         </div>
         <CalendarCheck size={18} />
       </div>
 
       <div className="ps-list" style={{ marginTop: 10 }}>
-        {weeks.map(week => {
+        {loading && <p className="ps-hint">Carregando semanas a cobrar...</p>}
+        {!loading && loadError && <p className="ps-alert error" role="alert">{loadError}</p>}
+        {(!loading && !loadError ? weeks : []).map(week => {
           const block = buckWeekBlock(week)
-          const isOpen = week.period_start === openStart
+          const isOpen = lojaClienteWeekKey(week) === openStart
           return (
-            <div key={week.period_start} style={{ padding: '10px 0', borderTop: '1px solid var(--line, rgba(0,0,0,.08))' }}>
+            <div key={lojaClienteWeekKey(week)} role="article" aria-label={`${lojaClienteWeekName(week)} · ${buckWeekLabel(week)}`} style={{ padding: '10px 0', borderTop: '1px solid var(--line, rgba(0,0,0,.08))' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span style={{ flex: 1 }}>
-                  <b>{buckWeekLabel(week)}</b>
+                  <b>{lojaClienteWeekName(week)} · {buckWeekLabel(week)}</b>
                   <small style={{ display: 'block' }}>
                     {week.romaneios} romaneio(s)
                     {week.romaneios_sem_conferencia > 0 ? ` · ${week.romaneios_sem_conferencia} sem conferência, valor pelo enviado` : ''}
@@ -187,7 +197,7 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
 
               {week.lancamentos_diretos > 0 && (
                 <div className="ps-alert error" role="alert" style={{ marginTop: 8 }}>
-                  Há {week.lancamentos_diretos} lançamento(s) da Buck feito(s) direto no livro-caixa desde 10/09.
+                  Há {week.lancamentos_diretos} lançamento(s) de {lojaClienteWeekName(week)} feito(s) direto no livro-caixa desde 10/09.
                   Confira no Financeiro se esta semana já foi recebida por fora antes de cobrar, para a receita não contar duas vezes.
                 </div>
               )}
@@ -205,7 +215,7 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
                   {linesState === 'loading' && <div className="ps-hint">Carregando os produtos da semana...</div>}
                   {linesState === 'error' && (
                     <div className="ps-alert error" role="alert">
-                      Não foi possível carregar os produtos da semana. Sem eles a cobrança não pode ser conferida.{' '}
+                      {linesError} Sem os produtos a cobrança não pode ser conferida.{' '}
                       <button type="button" className="ps-link" onClick={() => void loadLines(week)} disabled={saving}>
                         Tentar de novo
                       </button>
@@ -376,7 +386,7 @@ export default function BuckWeeksToBillPanel({ weeks, onBilled }: BuckWeeksToBil
                     <div className="ps-meta"><span>Romaneios {formatReceivableMoney(summary.romaneios)}</span></div>
                     <div className="ps-meta"><span>Ajustes {summary.ajustes > 0 ? '+' : ''}{formatReceivableMoney(summary.ajustes)}</span></div>
                     <b style={{ display: 'block', marginTop: 4 }}>Cobrança {formatReceivableMoney(summary.total)}</b>
-                    <div className="ps-hint">Vence pelo prazo da Buck e pesa no mês em que a semana fecha.</div>
+                    <div className="ps-hint">Vence pelo prazo do cliente e pesa no mês em que a semana fecha.</div>
                   </div>
 
                   {error && (

@@ -198,7 +198,7 @@ export default function ReceivablePaymentDialog({ receivable, accounts, onClose,
         )}
         {sobra.kind === 'recusa_buck' && (
           <small className="ps-hint">
-            Esta cobrança da Buck tem {formatReceivableMoney(falta)} em aberto. O que passar pertence a outra semana.
+            Esta cobrança {receivable.origin === 'romaneio_ex' ? 'da Buck' : 'da loja cliente'} tem {formatReceivableMoney(falta)} em aberto. O que passar pertence a outra semana.
           </small>
         )}
       </div>

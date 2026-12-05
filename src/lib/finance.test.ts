@@ -463,3 +463,11 @@ describe('rótulos dos meios separados', () => {
     })
   })
 })
+
+
+describe('receita da JA cliente', () => {
+  it('nao oferece a categoria em lancamentos manuais do Financeiro', () => {
+    expect(categoryAcceptsManualEntry({ key: 'loja_ja_cliente', nature: 'receita' })).toBe(false)
+    expect(categoryAcceptsManualEntry({ key: 'clientes_pj', nature: 'receita' })).toBe(true)
+  })
+})

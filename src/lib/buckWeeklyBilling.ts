@@ -27,6 +27,10 @@ export const BUCK_ADJUSTMENT_KIND_HINTS: Record<BuckAdjustmentKind, string> = {
 }
 
 export interface BuckWeekToBillRow {
+  /** Ausentes apenas na resposta legada durante a janela do deploy. */
+  loja_cliente_id?: string
+  loja_nome?: string
+  destination_code?: string
   period_start: string
   period_end: string
   romaneios: number
@@ -222,22 +226,24 @@ export interface BuckWeekBlock {
  * Problema desconhecido vindo do banco bloqueia com recado genérico: nunca vira
  * cobrança liberada por engano.
  */
-export function buckWeekBlock(week: Pick<BuckWeekToBillRow, 'problemas' | 'amount' | 'linhas'>): BuckWeekBlock | null {
+export function buckWeekBlock(week: Pick<BuckWeekToBillRow, 'problemas' | 'amount' | 'linhas' | 'destination_code'>): BuckWeekBlock | null {
   const problemas = week.problemas ?? []
+  const href = week.destination_code && week.destination_code !== 'EX' ? '/romaneio' : '/relatorios/romaneios'
+  const label = week.destination_code && week.destination_code !== 'EX' ? 'Abrir Romaneio ' + week.destination_code : 'Abrir Fechamento EX'
   if (problemas.includes('missing_price')) {
     return { message: 'Há produto sem preço na Tabela BUCK nesta semana.', href: '/tabelas-preco', label: 'Abrir Tabela Buck' }
   }
   if (problemas.includes('unit_mismatch')) {
-    return { message: 'Há produto com unidade diferente entre o romaneio e a Tabela BUCK.', href: '/relatorios/romaneios', label: 'Abrir Fechamento EX' }
+    return { message: 'Há produto com unidade diferente entre o romaneio e a Tabela BUCK.', href, label }
   }
   if (problemas.includes('suspicious_quantity')) {
-    return { message: 'Há quantidade por peso acima de 10 kg num romaneio. Confira o lançamento.', href: '/relatorios/romaneios', label: 'Abrir Fechamento EX' }
+    return { message: 'Há quantidade por peso acima de 10 kg num romaneio. Confira o lançamento.', href, label }
   }
   if (problemas.length > 0) {
-    return { message: 'O banco apontou um problema nesta semana.', href: '/relatorios/romaneios', label: 'Abrir Fechamento EX' }
+    return { message: 'O banco apontou um problema nesta semana.', href, label }
   }
   if (week.linhas === 0 || week.amount <= 0) {
-    return { message: 'Os romaneios desta semana fecharam em zero.', href: '/relatorios/romaneios', label: 'Abrir Fechamento EX' }
+    return { message: 'Os romaneios desta semana fecharam em zero.', href, label }
   }
   return null
 }
@@ -253,7 +259,7 @@ export function buckWeekLabel(week: Pick<BuckWeekToBillRow, 'period_start' | 'pe
 
 function isMissingFunction(error: { code?: string; message?: string } | null, name: string): boolean {
   if (!error) return false
-  return error.code === 'PGRST202' || error.code === '42883' || (error.message ?? '').includes(name)
+  return error.code === 'PGRST202' || (error.code === '42883' && (error.message ?? '').includes(name))
 }
 
 /**
@@ -283,8 +289,9 @@ export async function loadBuckWeeksToBill(): Promise<BuckWeekToBillRow[]> {
 }
 
 /** Os produtos da semana, pela mesma conta do banco que a cobrança vai usar. */
-export async function loadBuckWeekLines(week: Pick<BuckWeekToBillRow, 'period_start' | 'period_end'>): Promise<BuckWeekLine[]> {
-  const { data, error } = await supabase.rpc('preview_receivable_from_romaneio', {
+export async function loadBuckWeekLines(week: Pick<BuckWeekToBillRow, 'period_start' | 'period_end' | 'loja_cliente_id'>): Promise<BuckWeekLine[]> {
+  const { data, error } = await supabase.rpc(week.loja_cliente_id ? 'preview_loja_cliente_week' : 'preview_receivable_from_romaneio', {
+    ...(week.loja_cliente_id ? { p_loja_cliente_id: week.loja_cliente_id } : {}),
     p_de: week.period_start,
     p_ate: week.period_end,
   })
@@ -304,11 +311,12 @@ export async function loadBuckWeekLines(week: Pick<BuckWeekToBillRow, 'period_st
  * banco soma de novo e recusa se o valor ou a composição mudaram.
  */
 export async function createBuckWeeklyReceivable(
-  week: Pick<BuckWeekToBillRow, 'period_start' | 'period_end' | 'amount' | 'composicao'>,
+  week: Pick<BuckWeekToBillRow, 'period_start' | 'period_end' | 'amount' | 'composicao' | 'loja_cliente_id'>,
   drafts: readonly BuckAdjustmentDraft[],
   requestId: string,
 ): Promise<string> {
-  const { data, error } = await supabase.rpc('create_buck_weekly_receivable', {
+  const { data, error } = await supabase.rpc(week.loja_cliente_id ? 'create_loja_cliente_weekly_receivable' : 'create_buck_weekly_receivable', {
+    ...(week.loja_cliente_id ? { p_loja_cliente_id: week.loja_cliente_id } : {}),
     p_request_id: requestId,
     p_de: week.period_start,
     p_ate: week.period_end,
@@ -379,4 +387,36 @@ export async function loadBuckReceivableDetails(receivableIds: readonly string[]
     detalhes.set(id, atual)
   }
   return detalhes
+}
+
+/** A identidade inclui a loja: EX e JA podem ter o mesmo periodo. */
+export function lojaClienteWeekKey(week: Pick<BuckWeekToBillRow, 'period_start' | 'loja_cliente_id'>): string {
+  return (week.loja_cliente_id ?? 'ex') + ':' + week.period_start
+}
+
+export function lojaClienteWeekName(week: Pick<BuckWeekToBillRow, 'loja_nome'>): string {
+  return week.loja_nome ?? 'Buck (EX)'
+}
+
+/** Site antes da migration: preserva as semanas da EX pelas RPCs antigas. */
+export async function loadLojaClienteWeeksToBill(): Promise<BuckWeekToBillRow[]> {
+  const { data, error } = await supabase.rpc('list_loja_cliente_weeks_to_bill')
+  if (error) {
+    if (isMissingFunction(error, 'list_loja_cliente_weeks_to_bill')) return loadBuckWeeksToBill()
+    throw error
+  }
+  return (data ?? []).map((row: Record<string, unknown>) => ({
+    loja_cliente_id: String(row.loja_cliente_id),
+    loja_nome: String(row.loja_nome),
+    destination_code: String(row.destination_code),
+    period_start: String(row.period_start),
+    period_end: String(row.period_end),
+    romaneios: Number(row.romaneios ?? 0),
+    romaneios_sem_conferencia: Number(row.romaneios_sem_conferencia ?? 0),
+    linhas: Number(row.linhas ?? 0),
+    amount: Number(row.amount ?? 0),
+    problemas: Array.isArray(row.problemas) ? row.problemas as string[] : [],
+    lancamentos_diretos: Number(row.lancamentos_diretos ?? 0),
+    composicao: String(row.composicao ?? ''),
+  }))
 }

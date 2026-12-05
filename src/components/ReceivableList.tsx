@@ -18,6 +18,7 @@ import {
   type ReceivableInvoicePeriodFilter,
   type ReceivableRow,
   type ReceivableSituationFilter,
+  isLojaClienteOrigin,
 } from '@/lib/receivables'
 import { BUCK_ADJUSTMENT_KIND_LABELS, type BuckReceivableDetail } from '@/lib/buckWeeklyBilling'
 
@@ -137,7 +138,7 @@ export default function ReceivableList({
           {filteredReceivables.map(receivable => {
         const atrasada = isOverdue(receivable)
         const ocupada = busyId === receivable.id
-        const buckDetail = receivable.origin === 'romaneio_ex' ? buckDetails?.get(receivable.id) : undefined
+        const buckDetail = isLojaClienteOrigin(receivable.origin) ? buckDetails?.get(receivable.id) : undefined
         return (
           <article
             key={receivable.id}
@@ -240,7 +241,7 @@ export default function ReceivableList({
                 </button>
                 {/* So a cobranca inteira e sem dinheiro dentro pode ser
                     dividida: e o caso da que nasceu sozinha e saiu alta. */}
-                {receivable.origin !== 'romaneio_ex' && receivable.installment_count === 1 && receivedTotal(receivable) === 0 && (
+                {!isLojaClienteOrigin(receivable.origin) && receivable.installment_count === 1 && receivedTotal(receivable) === 0 && (
                   <button className="ps-btn ghost sm" onClick={() => onSplit(receivable)} disabled={ocupada}>
                     Dividir em parcelas
                   </button>

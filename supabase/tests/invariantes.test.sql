@@ -7,7 +7,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(143);
+select plan(145);
 
 -- Catálogo de permissões do sistema
 select is((select count(*)::int from public.app_permissions), 55,
@@ -667,5 +667,10 @@ select is((select count(*)::int from public.payable_purchase_item_corrections co
   where correction.item_ids = '{}'
     and jsonb_typeof(correction.requested) = 'array' and jsonb_array_length(correction.requested) > 0), 0,
   'toda correção de notas com itens no pedido guarda os itens');
+select ok((select relrowsecurity and relforcerowsecurity from pg_class where oid='public.lojas_cliente'::regclass)
+  and not has_table_privilege('authenticated','public.lojas_cliente','update'), 'lojas clientes com RLS forcada e cadastro sem escrita pela API');
+select is((select count(*)::int from public.finance_categories where key in ('buck_ex','loja_ja_cliente') and active),
+  2, 'cada loja cliente tem sua linha de receita ativa');
+
 select * from finish();
 rollback;

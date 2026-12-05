@@ -1,4 +1,6 @@
 -- Dados deliberadamente ficticios para ambientes locais e Preview.
+-- A fixture Buck conserva o prazo ficticio de 15 dias exigido pelas provas
+-- historicas. Producao usa o prazo do cadastro (7 dias na leitura de 04/12).
 -- Nunca executar com `--include-seed` em producao.
 -- Contas com senha sao criadas pelo Supabase Auth na etapa de infraestrutura;
 -- este seed apenas liga perfis/permissoes quando os e-mails ja existem.
@@ -2441,3 +2443,64 @@ values
   ('43261195000000000199550010008200021982000010', '55800425000177', 2, 'autorizada', null, false,
     '[TESTE] Robô ciência recusada', '2026-11-25T10:00:00-03:00', 20, 'desistiu', 'Recusa fictícia para o preview', 'aguardando')
 on conflict do nothing;
+
+
+-- Loja cliente JA: ligada SOMENTE no seed ficticio, nunca pela migration.
+-- Limpa o proprio espaco, inclusive cobrancas criadas pelo roteiro do preview.
+delete from public.finance_entries where source = 'contas_receber' and source_ref in (
+  select id from public.receivable_receipts where receivable_id in (
+    select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001'));
+delete from public.receivable_receipts where receivable_id in (
+  select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001');
+-- Linhas e ajustes seguram a cobranca (on delete restrict): saem antes dela.
+delete from public.receivable_romaneio_lines where receivable_id in (
+  select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001');
+delete from public.receivable_adjustments where receivable_id in (
+  select id from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001');
+delete from public.receivables where customer_id = '98410000-0000-4000-8000-000000000001';
+delete from public.romaneio_items where romaneio_id::text like '98410000-%';
+delete from public.romaneios where id::text like '98410000-%';
+
+insert into public.customers (id, name, contact, payment_term_days, default_tier_id, active)
+-- Sem tabela padrao, como o cliente Buck do seed: a cobranca le a Tabela BUCK
+-- direto, e os testes antigos da Buck apagam e recriam essa tabela.
+values ('98410000-0000-4000-8000-000000000001', '[TESTE] Comprador JA', 'ja@exemplo.invalid',
+  7, null, true)
+on conflict (id) do update set name = excluded.name, contact = excluded.contact,
+  payment_term_days = excluded.payment_term_days, default_tier_id = excluded.default_tier_id, active = true;
+insert into public.lojas_cliente (id, destination_code, name, customer_id, finance_category_id, origin, starts_on, enabled)
+select 'ex', 'EX', 'Buck (EX)', customer.id, category.id, 'romaneio_ex', date '2026-08-31', true
+from public.customers customer cross join public.finance_categories category
+where customer.id = '60000000-0000-4000-8000-000000000009' and category.key = 'buck_ex'
+on conflict (id) do update set customer_id = excluded.customer_id, starts_on = excluded.starts_on, enabled = true;
+update public.lojas_cliente set customer_id = '98410000-0000-4000-8000-000000000001',
+  starts_on = date_trunc('week', private.data_na_padaria())::date - 21 + 2, enabled = true where id = 'ja';
+
+insert into public.breads (id, name, days, active, unit, is_special, is_shelf)
+values ('teste-loja-cliente', '[TESTE] Pao Loja Cliente', '{0,1,2,3,4,5,6}', true, 'un', false, false)
+on conflict (id) do update set name = excluded.name, active = true;
+insert into public.price_tier_items (id, tier_id, product_id, product_source, product_name, unit_price, pricing_unit, pack_size, active)
+values ('98410000-0000-4000-8000-000000000002', private.buck_tier_id(), 'teste-loja-cliente',
+  'bread', '[TESTE] Pao Loja Cliente', 5, 'un', 1, true),
+  -- JA ja recebe este pao no cenario de planejamento. Precisa de preco para
+  -- esse historico ficticio nao bloquear todas as semanas da nova loja.
+  ('98410000-0000-4000-8000-000000000003', private.buck_tier_id(), 'teste-historico',
+  'bread', '[TESTE] Pao com Historico', 1, 'un', 1, true)
+on conflict (id) do update set unit_price = excluded.unit_price, pricing_unit = excluded.pricing_unit, active = true;
+
+-- Terca anterior ao inicio: 50 un que NAO entram. Quinta: 4 aceitos de 5.
+-- Segunda seguinte: 6 enviados sem conferencia. As duas semanas ja fecharam.
+insert into public.romaneios (id, destination_id, record_date, trip_number, status, created_by)
+select fixture.id, destino.id, loja.starts_on + fixture.deslocamento, 81, 'enviado', '[TESTE] Loja cliente'
+from (values
+  ('98410000-0000-4000-8000-000000000011'::uuid, -1),
+  ('98410000-0000-4000-8000-000000000012'::uuid, 1),
+  ('98410000-0000-4000-8000-000000000013'::uuid, 5)
+) fixture(id, deslocamento)
+cross join public.lojas_cliente loja join public.destinations destino on destino.code = loja.destination_code
+where loja.id = 'ja';
+insert into public.romaneio_items (id, romaneio_id, product_id, product_source, product_name, qty_sent, qty_accepted)
+values
+  ('98410000-0000-4000-8000-000000000021', '98410000-0000-4000-8000-000000000011', 'teste-loja-cliente', 'bread', '[TESTE] Pao Loja Cliente', 50, null),
+  ('98410000-0000-4000-8000-000000000022', '98410000-0000-4000-8000-000000000012', 'teste-loja-cliente', 'bread', '[TESTE] Pao Loja Cliente', 5, 4),
+  ('98410000-0000-4000-8000-000000000023', '98410000-0000-4000-8000-000000000013', 'teste-loja-cliente', 'bread', '[TESTE] Pao Loja Cliente', 6, null);

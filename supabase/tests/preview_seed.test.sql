@@ -4,7 +4,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(41);
+select plan(43);
 
 select is(
   (select count(*)::int from public.destinations where code in ('JC', 'JA', 'EX')),
@@ -434,6 +434,13 @@ select is(
   '54000000-0000-4000-8000-000000000002'::uuid,
   'reaplicar o seed preserva os itens ligados ao mesmo plano ficticio'
 );
+
+select ok((select enabled and customer_id is not null and extract(isodow from starts_on)=3 from public.lojas_cliente where id='ja'),
+  'seed liga JA ficticia com primeira semana parcial, sem mudar a migration');
+select is((select sum(total) from private.calcular_cobranca_loja_cliente_detalhada('JA',
+  (select starts_on from public.lojas_cliente where id='ja'), (select starts_on+4 from public.lojas_cliente where id='ja'))
+  where product_id='teste-loja-cliente'),
+  20.00::numeric, 'seed JA cobra 4 aceitos a 5 reais, sem os 50 de antes do inicio');
 
 select * from finish();
 rollback;

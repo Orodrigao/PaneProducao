@@ -72,8 +72,9 @@ neste módulo.
 Não reabrir sem evidência nova.
 
 1. **Uma cobrança por pedido PJ.** Não há fatura consolidada para clientes PJ.
-2. **A EX/Buck é a única exceção:** junta as entregas da semana em uma conta só.
-   Essa conta nasce do romaneio, não de pedido PJ.
+2. **Loja cliente junta as entregas da semana em uma conta só.** Essa conta
+   nasce do romaneio, não de pedido PJ. A EX/Buck inaugurou o fluxo; a ampliação
+   para JA está na seção "Loja cliente, fase 1" abaixo, com ativação separada.
 3. **Vencimento sai de prazo fixo cadastrado em cada cliente.** Não há campo de
    vencimento no momento da cobrança; a exceção existe por uma ação separada de
    *corrigir vencimento*, com permissão própria e registro de quem mudou.
@@ -625,6 +626,10 @@ decisões tomadas na execução: a Buck passou a ter prazo de 15 dias (o cadastr
 estava sem prazo e sem ele o sistema recusa cobrar) e o período é escolhido
 livremente, com sobreposição barrada por trava de banco.
 
+**Prazo atual, leitura de produção de 04/12/2026 informada no briefing:**
+o cadastro da Buck tem **7 dias**. Os 15 dias acima descrevem a implantação,
+não uma regra fixa. A cobrança sempre usa o prazo cadastrado no cliente.
+
 O teste dele expôs que o Banco Preview grava o código das lojas em minúsculas
 e produção em maiúsculas — a tela nunca teria encontrado a EX no ambiente de
 teste — e que o perfil financeiro fictício não tinha permissão de ver
@@ -921,3 +926,82 @@ agosto (PRs #222 a #229) e **encosta neste plano**. A fase 2 daqui vai tocar
 a fase 2, confirmar com Rodrigo que ninguém está mexendo no Financeiro ao
 mesmo tempo — e lembrar que PR com migration segura a fila do Banco Preview
 (lição `preview-compartilhado-nao-aceita-fila-paralela`).
+
+## Loja cliente, fase 1
+
+Decisão de Rodrigo em 04/12/2026: JA vendida usa a mesma cobrança semanal da
+Buck. Esta fase prepara o fluxo. **JA permanece desligada em produção, sem
+cliente e sem data de início.** Ligar exige outra fase, data do dono e migration
+própria. As fases 1 a 4 foram autorizadas até produção pelo "Aprovo" da conversa
+"JA vendida vira cliente"; isso não autoriza ativar JA. Integração e publicação
+ficam com o coordenador após as provas obrigatórias.
+
+O Financeiro confere cada semana encerrada em Contas a receber, identifica a
+loja, vê os produtos pelo preço de cada dia e soma ajustes com motivo. O banco
+soma de novo, confere a composição e guarda as linhas e os ajustes. Faturamento
+no domingo, vencimento pelo prazo do cliente, receita da produção JC no mês em
+que a semana fecha. Não há cálculo financeiro no navegador.
+
+Decisões desta fase:
+
+1. Uma única Tabela BUCK e um histórico de preços para EX e JA. Não nasce
+   outra tabela nem outro cálculo de cobrança.
+2. O cadastro `lojas_cliente` liga código de destino, cliente, categoria,
+   origem, início e estado ligado/desligado. O código normalizado inclui todos
+   os destinos ativos com esse código, preservando a conta histórica da EX sem
+   escolher um cadastro duplicado ao acaso.
+3. EX conserva `romaneio_ex`, `buck_ex` e início em 31/08/2026. JA usa
+   `romaneio_ja` e a receita "Loja JA (cliente)", chave `loja_ja_cliente`.
+   Cobranças antigas não são reescritas. Sobreposição é proibida por origem;
+   lojas diferentes cobram a mesma semana e cancelar libera somente a própria.
+4. A primeira semana vai do início cadastrado ao domingo seguinte; as demais
+   vão de segunda a domingo. Vale `record_date`. Entregas anteriores ao início
+   ficam fora. A consulta histórica antiga da EX continua incluindo períodos
+   antigos, pois o Fechamento EX já a utiliza.
+5. Falta de preço, unidade incompatível e peso acima de 10 kg bloqueiam no
+   banco. Sem conferência, cobra a quantidade enviada e avisa; havendo
+   quantidade aceita, usa a aceita.
+6. Loja participa da identidade da requisição repetida e da impressão digital
+   da composição. Repetir devolve a mesma cobrança; reutilizar a requisição
+   para outra loja, período ou ajustes é recusado.
+7. As funções antigas da Buck são mantidas para EX, inclusive rótulos,
+   impressão digital e repetição de pedidos antigos. O novo site tenta as
+   funções por loja; se a migration ainda não chegou e elas não existem, usa
+   lista, prévia e confirmação antigas da EX. Outros erros mostram o motivo
+   do banco. Isso cobre a publicação independente do site e da migration.
+8. A data mínima para trocar preço considera a última cobrança não cancelada
+   de qualquer loja que contenha o produto, pela foto ou por romaneio no
+   período. Desligar a loja não remove a proteção. Prévia, troca e confirmação
+   usam as mesmas travas de semana, pela segunda-feira, inclusive na primeira
+   semana parcial.
+9. JA também não parcela nem recebe acima do saldo. Sua categoria sai dos
+   formulários do Financeiro e recusa lançamento direto no livro. Estornos
+   de lançamentos antigos continuam possíveis.
+10. Cadastro com RLS ligada e forçada, leitura por admin/financeiro com acesso
+    ao Contas a receber e nenhuma escrita pela API. As portas novas exigem
+    admin/financeiro e a permissão granular correspondente. Vendas de qualquer
+    loja é recusado, mesmo com concessão granular indevida.
+
+O seed liga JA com comprador fictício, prazo de 7 dias e início numa quarta de
+semana encerrada. Há entregas anteriores ao início, quantidade aceita e enviada.
+O pão do histórico fictício de planejamento também recebe preço na Tabela BUCK
+para não bloquear essas semanas. A fixture antiga Buck mantém 15 dias para
+preservar as provas históricas existentes; seu cadastro real tem 7 dias conforme
+a leitura de produção de 04/12/2026 informada no briefing.
+
+Fora desta fase: Fechamento EX/JA e romaneio (fase 2), pedido do comprador
+(fase 3), caixa JA, sobras, alarmes e CMV (fase 4), ativação da JA (fase 5).
+Nenhuma função pública de Fechamento EX, relatório de romaneio ou CMV muda.
+
+Provas necessárias: testes antigos da Buck intactos; pgTAP novo de semana
+parcial, independência por loja, repetição, cancelamento, foto/ajustes, receita
+no livro e permitidos/bloqueados; casos F/G no teste concorrente para as duas
+ordens entre troca e confirmação; navegador com Financeiro e Vendas,
+persistência/releitura e compatibilidade do deploy. Banco e navegador dependem
+do CI remoto e do preview da PR. Antes da integração: revisão independente,
+CI Banco, Banco por PR, Usuarios do Banco por PR, navegador e demais checks
+aplicáveis verdes, depois Verify/Check.
+
+Recuperação: migration nova restaurando as definições anteriores se houver
+regressão na EX, nunca editar migration aplicada. JA desligada limita os efeitos
+em produção ao fluxo da Buck, que exige prova de regressão.

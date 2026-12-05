@@ -9,7 +9,7 @@ import { parseMoneyInput } from '@/lib/cashClosing'
 import { formatDateBR, todayKey } from '@/lib/utils'
 
 export type ReceivableStatus = 'aberta' | 'parcial' | 'recebida' | 'cancelada'
-export type ReceivableOrigin = 'avulso' | 'pedido_pj' | 'romaneio_ex'
+export type ReceivableOrigin = 'avulso' | 'pedido_pj' | 'romaneio_ex' | 'romaneio_ja'
 export type ReceivableMethod = 'dinheiro' | 'pix' | 'transferencia' | 'boleto' | 'cartao' | 'outro'
 
 export const RECEIVABLE_METHOD_LABELS: Record<ReceivableMethod, string> = {
@@ -25,6 +25,7 @@ export const RECEIVABLE_ORIGIN_LABELS: Record<ReceivableOrigin, string> = {
   avulso: 'Lançamento avulso',
   pedido_pj: 'Pedido PJ',
   romaneio_ex: 'Romaneio da Buck',
+  romaneio_ja: 'Romaneio da Loja JA (cliente)',
 }
 
 export interface ReceivableRow {
@@ -114,7 +115,7 @@ export interface ReceivableExcessRule {
 
 /** Palpite pela origem, para quando o banco ainda não tem a regra. */
 export function fallbackExcessRule(origin: ReceivableOrigin): ReceivableExcessRule {
-  return { mode: origin === 'romaneio_ex' ? 'recusa_buck' : 'juros', orderExcessCap: 0 }
+  return { mode: isLojaClienteOrigin(origin) ? 'recusa_buck' : 'juros', orderExcessCap: 0 }
 }
 
 export type ReceiptExcessKind = 'sem_excesso' | 'recusa_buck' | 'so_pedido' | 'juros' | 'juros_com_motivo'
@@ -320,7 +321,7 @@ export function validateReceivablePaymentDraft(
   // quase sempre é digitação, então não impede, mas exige o porquê.
   const sobra = splitReceiptExcess(receiptExcess(receivable, draft), rule)
   if (sobra.kind === 'recusa_buck') {
-    return `Esta cobrança da Buck tem ${formatReceivableMoney(remainingAmount(receivable))} em aberto. Registre no máximo esse valor; o que passar pertence a outra semana.`
+    return `Esta cobrança ${receivable.origin === 'romaneio_ex' ? 'da Buck' : 'da loja cliente'} tem ${formatReceivableMoney(remainingAmount(receivable))} em aberto. Registre no máximo esse valor; o que passar pertence a outra semana.`
   }
   if (sobra.kind === 'juros_com_motivo') {
     const motivoError = validateExcessReason(draft.excessReason, sobra.interest)
@@ -912,4 +913,8 @@ export async function corrigirQuantidadeEnviadaPj(
   })
   if (error) throw error
   return data as PjDispatchFixResult
+}
+
+export function isLojaClienteOrigin(origin: ReceivableOrigin): boolean {
+  return origin === 'romaneio_ex' || origin === 'romaneio_ja'
 }
