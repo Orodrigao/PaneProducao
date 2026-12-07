@@ -18,6 +18,7 @@ declare
   v_starts_on date;
   v_new_name text;
   v_new_price numeric;
+  v_price_on_date numeric;
   v_price_count integer;
   v_expected_unit text;
   v_user_name text;
@@ -161,22 +162,38 @@ begin
     raise exception using errcode = '22023', message = 'O produto precisa ter exatamente um preco Buck ativo na unidade correta.';
   end if;
 
-  -- A mesma linha positiva de hoje precisa ter preco utilizavel no dia da entrega.
-  if not exists (
-    select 1
-    from public.price_tier_items price_item
-    join public.price_tiers tier on tier.id = price_item.tier_id
-    cross join lateral private.buck_preco_na_data(price_item.id, v_item.record_date) historico
-    where lower(btrim(tier.name)) = 'buck'
-      and tier.active
-      and price_item.active
-      and price_item.product_source = lower(btrim(p_product_source))
-      and price_item.product_id = btrim(p_product_id)
-      and price_item.pricing_unit = v_expected_unit
-      and price_item.unit_price > 0
-      and historico.unit_price > 0
-      and historico.pricing_unit = v_expected_unit
-  ) then
+  -- O preco do dia da entrega e o mesmo que a cobranca vai achar depois do
+  -- vinculo: mesma identidade (com o vinculo legado entre pao e produto),
+  -- qualquer linha que ja foi da Buck, a unidade que a conta deduz do nome
+  -- cadastrado e a mesma ordem de escolha. Criterio de
+  -- private.calcular_cobranca_loja_cliente_detalhada (20261204192200).
+  select preco.unit_price
+    into v_price_on_date
+  from (
+    select lower(btrim(p_product_source)) as fonte, btrim(p_product_id) as pid, 0 as prioridade
+    union all
+    select 'bread', produto.legacy_bread_id, 1
+    from public.products produto
+    where lower(btrim(p_product_source)) = 'product'
+      and produto.id::text = btrim(p_product_id)
+      and produto.legacy_bread_id is not null
+    union all
+    select 'product', produto.id::text, 1
+    from public.products produto
+    where lower(btrim(p_product_source)) = 'bread'
+      and produto.legacy_bread_id = btrim(p_product_id)
+  ) ident
+  join (
+    select distinct historico.price_tier_item_id, historico.product_source, historico.product_id
+    from public.buck_price_history historico
+  ) linha on linha.product_source = ident.fonte and linha.product_id = ident.pid
+  cross join lateral private.buck_preco_na_data(linha.price_tier_item_id, v_item.record_date) preco
+  where preco.unit_price is not null
+    and preco.pricing_unit = private.romaneio_unidade_cobranca(v_new_name)
+  order by ident.prioridade, (preco.unit_price > 0) desc, linha.price_tier_item_id
+  limit 1;
+
+  if coalesce(v_price_on_date, 0) <= 0 then
     raise exception using errcode = '22023',
       message = 'O produto não tinha preço na Tabela Buck em ' || to_char(v_item.record_date, 'DD/MM/YYYY')
         || '. Acerte a data do preço em “Trocar preço” antes de vincular.';

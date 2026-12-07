@@ -85,13 +85,26 @@ grant select on avulso_datas to authenticated;
 insert into public.products (id, name, category, active, unit, kind, is_pj)
 select md5('avulso-produto-' || n)::uuid, '[TESTE] Avulso cadastrado ' || n,
        'PAES', true, 'un', 'final', false
-from generate_series(1, 4) n;
+from generate_series(1, 5) n;
+-- Produto 5: a linha antiga (12) saiu da tabela hoje e a atual (13) so vale
+-- depois do romaneio. A cobranca acha o preco do dia na linha antiga pela
+-- identidade do produto; o vinculo precisa aceitar pelo mesmo criterio.
+insert into public.price_tier_items
+  (id, tier_id, product_id, product_source, product_name, unit_price, pricing_unit, active)
+values (md5('avulso-preco-5-antiga')::uuid, private.buck_tier_id(),
+        md5('avulso-produto-5')::uuid::text, 'product', '[TESTE] Avulso cadastrado 5',
+        12, 'un', true);
+-- O gatilho junta gravacoes da mesma pessoa em ate 10 minutos numa edicao so;
+-- envelhecido, o cadastro antigo vira outra edicao e a exclusao vale de hoje.
+update public.buck_price_history set created_at = created_at - interval '11 minutes'
+where price_tier_item_id = md5('avulso-preco-5-antiga')::uuid;
+delete from public.price_tier_items where id = md5('avulso-preco-5-antiga')::uuid;
 insert into public.price_tier_items
   (id, tier_id, product_id, product_source, product_name, unit_price, pricing_unit, active)
 select md5('avulso-preco-' || n)::uuid, private.buck_tier_id(),
        md5('avulso-produto-' || n)::uuid::text, 'product', '[TESTE] Avulso cadastrado ' || n,
        13, 'un', true
-from generate_series(1, 4) n;
+from generate_series(1, 5) n;
 -- Mesma linha: hoje 13, historico valido 11. A vinculacao guarda 13.
 update public.buck_price_history set unit_price = 11
 where price_tier_item_id = md5('avulso-preco-1')::uuid;
@@ -103,6 +116,12 @@ update public.buck_price_history set pricing_unit = 'kg'
 where price_tier_item_id = md5('avulso-preco-3')::uuid;
 update public.buck_price_history set unit_price = 0
 where price_tier_item_id = md5('avulso-preco-4')::uuid;
+update public.buck_price_history set valid_from = (select dia + 1 from avulso_datas)
+where price_tier_item_id = md5('avulso-preco-5')::uuid;
+select is((select count(*)::int from public.buck_price_history
+           where price_tier_item_id = md5('avulso-preco-5-antiga')::uuid
+             and event = 'exclusao' and valid_from > (select dia from avulso_datas)),
+          1, 'fixture: a linha antiga do produto 5 so saiu depois do dia do romaneio');
 
 create temp table avulso_casos as
 select caso.n, md5('avulso-romaneio-' || caso.n)::uuid as romaneio_id,
@@ -124,7 +143,8 @@ from (values
   (9, 'enviado', 1, 'cobrado'),
   (10, 'conferido', 1, null),
   (11, 'enviado', 3, 'historico'),
-  (12, 'enviado', 4, 'historico')
+  (12, 'enviado', 4, 'historico'),
+  (13, 'conferido', 5, null)
 ) caso(n, status, produto, recusa) cross join avulso_datas datas;
 grant select on avulso_casos to authenticated;
 
@@ -225,6 +245,11 @@ select throws_ok(format('select public.correct_romaneio_extra_item(%L::uuid, %L,
                  'Somente itens avulsos podem ser vinculados.', 'nao revincula item cadastrado')
 from avulso_casos where n = 1;
 reset role;
+select is((select linha.preco_unitario
+           from private.calcular_cobranca_loja_cliente_detalhada('EX', caso.dia, caso.dia) linha
+           where linha.itens @> jsonb_build_array(jsonb_build_object('romaneio_item_id', caso.item_id))),
+          12::numeric, 'a cobranca acha o preco do dia na linha antiga, como o vinculo')
+from avulso_casos caso where caso.n = 13;
 update public.romaneios set status = 'conferido'
 where id = (select romaneio_id from avulso_casos where n = 8);
 set local role authenticated;
