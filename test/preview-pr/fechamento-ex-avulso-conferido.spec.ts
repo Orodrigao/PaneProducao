@@ -29,7 +29,8 @@ async function gravar(page: Page, acesso: AcessoAoBanco, tabela: string, data: R
     headers: { ...await cabecalhosDaSessao(page, acesso), Prefer: 'resolution=merge-duplicates,return=representation' },
     data, maxRedirects: 0,
   })
-  expect(resposta.status(), await resposta.text()).toBe(201)
+  // 201 na primeira execucao neste banco; 200 quando a fixture ja existe e e recomposta.
+  expect([200, 201], await resposta.text()).toContain(resposta.status())
   expect(await resposta.json(), 'a escrita realmente atingiu a fixture').toHaveLength(1)
 }
 
