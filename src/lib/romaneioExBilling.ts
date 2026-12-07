@@ -40,6 +40,19 @@ export interface RomaneioExBillingResult extends Omit<RomaneioBillingResult, 'ro
 
 const KNOWN_ISSUES: ReadonlySet<string> = new Set<RomaneioBillingIssue>(['missing_price', 'unit_mismatch', 'suspicious_quantity'])
 
+export function issueLabel(row: Pick<RomaneioBillingRow, 'issues' | 'billingUnit' | 'productSource'>): string {
+  if (row.issues.includes('suspicious_quantity')) {
+    return 'Quantidade suspeita: mais de 10 kg num único romaneio. Confira se não foi digitado em gramas.'
+  }
+  if (row.issues.includes('unit_mismatch')) {
+    return `Unidade incompatível: este item deve ser cobrado por ${row.billingUnit}.`
+  }
+  if (row.productSource === 'extra') {
+    return 'Lançado como “Pão especial / avulso” no romaneio, sem ligação com o cadastro. Vincule ao produto cadastrado para cobrar.'
+  }
+  return 'Sem preço na Tabela Buck no dia deste romaneio.'
+}
+
 function toNumber(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined || value === '') return null
   const numeric = Number(value)

@@ -10,6 +10,7 @@ import { isBuckPriceTierName, type RomaneioBillingRow } from '@/lib/romaneioBill
 import {
   billingRowPeriodLabel,
   isMissingBuckBillingFunction,
+  issueLabel,
   type RomaneioExBillingResult,
   type RomaneioExBillingRow,
 } from '@/lib/romaneioExBilling'
@@ -69,16 +70,6 @@ function errorMessage(error: unknown) {
     if (typeof value === 'string' && value) return value
   }
   return 'Não foi possível carregar o relatório agora.'
-}
-
-function issueLabel(row: RomaneioBillingRow) {
-  if (row.issues.includes('suspicious_quantity')) {
-    return 'Quantidade suspeita: mais de 10 kg num único romaneio. Confira se não foi digitado em gramas.'
-  }
-  if (row.issues.includes('unit_mismatch')) {
-    return `Unidade incompatível: este item deve ser cobrado por ${row.billingUnit}.`
-  }
-  return 'Sem preço ativo na Tabela Buck para este produto.'
 }
 
 function rowSubtitle(row: RomaneioExBillingRow) {
@@ -216,6 +207,8 @@ export default function RelatorioRomaneiosEX() {
   const rangeTo = range ? toISODate(range.to) : ''
   const outside = fechamento && range ? outsideNotice(fechamento.outside, rangeFrom, rangeTo) : null
   const missingPriceRows = billing.rows.filter(row => row.issues.includes('missing_price'))
+  const extraRows = missingPriceRows.filter(row => row.productSource === 'extra')
+  const catalogMissingPriceRows = missingPriceRows.filter(row => row.productSource !== 'extra')
   const incompatibleUnitRows = billing.rows.filter(row => row.issues.includes('unit_mismatch'))
   const suspiciousRows = billing.rows.filter(row => row.issues.includes('suspicious_quantity'))
   const hasSomethingToPrint = billing.rows.length > 0 || billed.length > 0
@@ -272,7 +265,10 @@ export default function RelatorioRomaneiosEX() {
   }
 
   const renderExtraCorrection = (row: RomaneioBillingRow) => {
-    if (!canCorrectExtra || row.productSource !== 'extra' || !row.issues.includes('missing_price')) return null
+    if (row.productSource !== 'extra' || !row.issues.includes('missing_price')) return null
+    if (!canCorrectExtra) {
+      return <div style={{ marginTop: 8, color: 'var(--ink-soft)', fontSize: 12 }}>Quem administra os romaneios da EX pode vincular este lançamento.</div>
+    }
     const options = correctionOptionsForRow(row, prices)
     const isOpen = linkingRowKey === row.key
     return (
@@ -314,7 +310,7 @@ export default function RelatorioRomaneiosEX() {
     : !hasSomethingToPrint
       ? 'nada a imprimir no período'
       : billing.hasBlockingIssues
-        ? 'complete os preços para imprimir'
+        ? 'resolva as pendências para imprimir'
         : null
 
   return (
@@ -397,10 +393,16 @@ export default function RelatorioRomaneiosEX() {
                 A Tabela Buck ainda não possui preços ativos. A Elis pode preenchê-la em “Tabela Buck”; o relatório atualizará os valores ao recarregar.
               </div>
             )}
-            {missingPriceRows.length > 0 && (
+            {extraRows.length > 0 && (
               <div className="ps-warning" role="alert">
                 <AlertTriangle size={16}/>
-                {missingPriceRows.length} produto(s) sem preço na Tabela Buck. Eles não entram no total nem podem ser impressos para cobrança.
+                {extraRows.length} lançamento(s) como “Pão especial / avulso”: vincule ao produto cadastrado para cobrar. Eles não entram no total nem podem ser impressos para cobrança.
+              </div>
+            )}
+            {catalogMissingPriceRows.length > 0 && (
+              <div className="ps-warning" role="alert">
+                <AlertTriangle size={16}/>
+                {catalogMissingPriceRows.length} produto(s) sem preço na Tabela Buck no dia do romaneio. Eles não entram no total nem podem ser impressos para cobrança.
               </div>
             )}
             {incompatibleUnitRows.length > 0 && (

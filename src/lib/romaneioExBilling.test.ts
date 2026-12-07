@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { billingResultFromBuckLines, billingRowPeriodLabel, isMissingBuckBillingFunction, type BuckBillingLine } from './romaneioExBilling'
+import { billingResultFromBuckLines, billingRowPeriodLabel, isMissingBuckBillingFunction, issueLabel, type BuckBillingLine } from './romaneioExBilling'
 
 function line(overrides: Partial<BuckBillingLine>): BuckBillingLine {
   return {
@@ -95,6 +95,26 @@ describe('billingResultFromBuckLines', () => {
       line({ product_id: 'b', produto: 'B', quantidade: 1, preco_unitario: 0.2, total: 0.2 }),
     ])
     expect(result.total).toBe(0.3)
+  })
+})
+
+describe('issueLabel', () => {
+  it('explica o vínculo do avulso, separado do preço do produto cadastrado', () => {
+    expect(issueLabel({ productSource: 'extra', billingUnit: 'un', issues: ['missing_price'] }))
+      .toBe('Lançado como “Pão especial / avulso” no romaneio, sem ligação com o cadastro. Vincule ao produto cadastrado para cobrar.')
+    for (const productSource of ['bread', 'product']) {
+      expect(issueLabel({ productSource, billingUnit: 'un', issues: ['missing_price'] }))
+        .toBe('Sem preço na Tabela Buck no dia deste romaneio.')
+    }
+  })
+
+  it('preserva os avisos e a prioridade de quantidade e unidade, inclusive para avulsos', () => {
+    expect(issueLabel({ productSource: 'extra', billingUnit: 'kg', issues: ['missing_price', 'unit_mismatch', 'suspicious_quantity'] }))
+      .toBe('Quantidade suspeita: mais de 10 kg num único romaneio. Confira se não foi digitado em gramas.')
+    expect(issueLabel({ productSource: 'extra', billingUnit: 'kg', issues: ['missing_price', 'unit_mismatch'] }))
+      .toBe('Unidade incompatível: este item deve ser cobrado por kg.')
+    expect(issueLabel({ productSource: 'product', billingUnit: 'un', issues: ['unit_mismatch'] }))
+      .toBe('Unidade incompatível: este item deve ser cobrado por un.')
   })
 })
 
