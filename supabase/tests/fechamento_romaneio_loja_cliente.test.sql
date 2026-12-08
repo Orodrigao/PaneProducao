@@ -12,8 +12,10 @@
 --     venda e com a JA desligada, nada;
 --   * portas fechadas para anon e funcoes internas fechadas para o site.
 --
--- Datas fixas de 02/11 a 08/11/2026, longe das datas relativas a "hoje" do
--- seed. A JA do seed ja vem ligada; aqui o inicio dela vira 04/11/2026.
+-- Datas fixas de 02/11 a 08/11/2026. O seed tambem manda pao para a JA em
+-- datas relativas a "hoje" (planejamento), que caem nessa semana em alguns
+-- dias: a conta e lida pela linha do pao deste teste, nunca pela posicao. A JA
+-- do seed ja vem ligada; aqui o inicio dela vira 04/11/2026.
 
 begin;
 create extension if not exists pgtap with schema extensions;
@@ -156,7 +158,9 @@ select is(
   public.list_romaneio_ex_fechamento(private.data_na_padaria() - 90, private.data_na_padaria()),
   'EX pelo Fechamento por loja = Fechamento EX de sempre');
 select is(
-  (public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar'->0->>'total')::numeric,
+  (select (linha->>'total')::numeric
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+    where linha->>'product_id' = 'teste-f2-pao'),
   10.00::numeric, 'Fechamento JA cobra 5 aceitos a 2 reais e ignora o dia antes da venda');
 select is(
   jsonb_array_length(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar'),
@@ -186,7 +190,9 @@ update public.lojas_cliente set cliente_desde = date '2026-11-03' where id = 'ja
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000001', true);
 select is(
-  (public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar'->0->>'total')::numeric,
+  (select (linha->>'total')::numeric
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+    where linha->>'product_id' = 'teste-f2-pao'),
   30.00::numeric, 'cliente desde 03/11: a terca entra (10 enviados) junto com a quinta (5 aceitos)');
 select is(
   public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->>'cliente_desde',
@@ -206,7 +212,9 @@ select is(
   (public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->>'mostra_cobrado')::boolean,
   false, 'quem le o Romaneio JA nos relatorios nao ve o cobrado');
 select is(
-  (public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar'->0->>'total')::numeric,
+  (select (linha->>'total')::numeric
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+    where linha->>'product_id' = 'teste-f2-pao'),
   10.00::numeric, 'e ve a mesma conta do periodo');
 
 select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000002', true);
