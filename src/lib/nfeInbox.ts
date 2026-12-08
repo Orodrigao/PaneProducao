@@ -47,8 +47,12 @@ export function nfeInboxStatusLabel(status: string): string {
   const labels: Record<string, string> = {
     esperando_conferencia: 'Esperando conferência', conferencia_comecada: 'Conferência começada',
     ja_no_erp: 'Já estava no ERP', lancada: 'Lançada', conta_cancelada: 'Conta cancelada no ERP', ilegivel: 'Ilegível', aguardando_xml: 'Esperando o XML',
+    sem_pagamento: 'Sem pagamento: não gera conta a pagar',
   }
   return labels[status] ?? status
+}
+export function nfeInboxCanReview(row: Pick<NfeInboxRow, 'has_xml' | 'status'>): boolean {
+  return row.has_xml && ['esperando_conferencia', 'conferencia_comecada'].includes(row.status)
 }
 export function nfeInboxResultLabel(result: Pick<NfeInboxReceiveResult, 'resultado' | 'ja_no_erp'>): string {
   const labels: Record<string, string> = {

@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatBRL } from '@/lib/payables'
 import {
-  inboxBatchSummary, loadNfeInbox, nfeInboxResultLabel, nfeInboxStatusLabel, receiveNfeInboxXml,
+  inboxBatchSummary, loadNfeInbox, nfeInboxCanReview, nfeInboxResultLabel, nfeInboxStatusLabel, receiveNfeInboxXml,
   sendInboxFiles, type InboxProgress, type NfeInboxFileResult, type NfeInboxRow,
 } from '@/lib/nfeInbox'
+import NfePacoteMesPanel from '@/components/NfePacoteMesPanel'
 
 interface Props {
   refreshKey: unknown
@@ -60,7 +61,7 @@ export default function NfeInboxPanel({ refreshKey, onReview, onSendingChange, b
   }
 
   function note(row: NfeInboxRow) {
-    const reviewable = row.has_xml && (row.status === 'esperando_conferencia' || row.status === 'conferencia_comecada')
+    const reviewable = nfeInboxCanReview(row)
     return <article key={row.id} data-testid="nfe-inbox-row" className="ps-card" style={{ marginTop: 8 }}>
       <b>{row.emitter_name ?? 'Emitente ainda não identificado'}</b>
       <p style={{ margin: '4px 0', overflowWrap: 'anywhere' }}>Nota {row.number} · Série {row.series} · {row.recipient_label}</p>
@@ -74,12 +75,12 @@ export default function NfeInboxPanel({ refreshKey, onReview, onSendingChange, b
       {row.status === 'ilegivel' && <small>Não foi possível ler o documento recebido. Envie um XML completo desta nota.</small>}
     </article>
   }
-  const isCompleted = (row: NfeInboxRow) => ['lancada', 'ja_no_erp', 'conta_cancelada'].includes(row.status)
+  const isCompleted = (row: NfeInboxRow) => ['lancada', 'ja_no_erp', 'conta_cancelada', 'sem_pagamento'].includes(row.status)
   const completed = rows.filter(isCompleted)
   const pending = rows.filter(row => !isCompleted(row))
   return <section className="ps-card" aria-label="Notas recebidas" style={{ marginTop: 14 }}>
     <h2 style={{ fontSize: 18, margin: '0 0 8px' }}>Notas recebidas</h2>
-    <p>Suba os XML das notas de compra. Cada nota entra uma vez só; depois é só tocar em Conferir.</p>
+    <p>Suba os XML das notas de compra. Cada nota entra uma vez só; depois é só tocar em Conferir. Notas sem pagamento ficam nas concluídas e não geram conta.</p>
     <input ref={input} hidden type="file" multiple accept=".xml,text/xml,application/xml" aria-label="Escolher XML das notas recebidas" disabled={isSending || busyId !== null} onChange={event => void upload(Array.from(event.target.files ?? []))} />
     <button className="ps-btn primary" disabled={isSending || busyId !== null} onClick={() => input.current?.click()}>Enviar XML das notas</button>
     {busyId !== null && <p role="status">Aguarde terminar a operação em andamento antes de enviar os XML.</p>}
@@ -105,5 +106,6 @@ export default function NfeInboxPanel({ refreshKey, onReview, onSendingChange, b
       {pending.map(note)}
       {completed.length > 0 && <details style={{ marginTop: 12 }}><summary>Concluídas ({completed.length})</summary>{completed.map(note)}</details>}
     </>}
+    <NfePacoteMesPanel refreshKey={rows} />
   </section>
 }

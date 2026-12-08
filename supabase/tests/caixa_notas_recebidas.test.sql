@@ -33,6 +33,8 @@ insert into inbox_fixture values
 (12, '43261195000000000199550010000000121981000014', '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000121981000014"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>12</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>4</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi><procEmi>1</procEmi></ide><emit><CNPJ>95000000000270</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><avulsa><CNPJ>95000000000199</CNPJ></avulsa><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><det nItem="1"><prod><cProd>TESTE</cProd><xProd>[TESTE] Item</xProd><uCom>UN</uCom><qCom>1</qCom><vUnCom>10.00</vUnCom><vProd>10.00</vProd></prod></det><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000121981000014</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>'),
 (13, '43261195000000000199550010000000131981000011', '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000131981000011"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>13</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>1</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi><procEmi>2</procEmi></ide><emit><CPF>95000000001</CPF><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><avulsa><CNPJ>95000000000199</CNPJ></avulsa><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><det nItem="1"><prod><cProd>TESTE</cProd><xProd>[TESTE] Item</xProd><uCom>UN</uCom><qCom>1</qCom><vUnCom>10.00</vUnCom><vProd>10.00</vProd></prod></det><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000131981000011</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>'),
 (14, '43261195000000000199550010000000141981000019', '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010000000141981000019"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>14</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>9</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><det nItem="1"><prod><cProd>TESTE</cProd><xProd>[TESTE] Item</xProd><uCom>UN</uCom><qCom>1</qCom><vUnCom>10.00</vUnCom><vProd>10.00</vProd></prod></det><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010000000141981000019</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>');
+-- Nota própria para provar a guarda sem interferir nas recusas da fixture 9.
+insert into inbox_fixture values (90, '43261195000000000199550010009000901981000015', '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe43261195000000000199550010009000901981000015"><ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>900090</nNF><tpEmis>1</tpEmis><cNF>98100001</cNF><cDV>5</cDV><tpAmb>1</tpAmb><dhEmi>2026-11-20T10:00:00-03:00</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Emitente &amp; Filhos</xNome></emit><dest><CNPJ>55800425000177</CNPJ><xNome>[TESTE] Destinatário</xNome></dest><det nItem="1"><prod><cProd>TESTE</cProd><xProd>[TESTE] Item</xProd><uCom>UN</uCom><qCom>1</qCom><vUnCom>10.00</vUnCom><vProd>10.00</vProd></prod></det><total><ICMSTot><vNF>10.00</vNF></ICMSTot></total></infNFe></NFe><protNFe><infProt><chNFe>43261195000000000199550010009000901981000015</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>');
 grant select on inbox_fixture to authenticated;
 
 
@@ -221,14 +223,14 @@ select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>', '<
 select is((select count(*)::int from public.payable_nfe_inbox where nfe_key = (select chave from inbox_fixture where n=9)), 0, 'itens incompletos não gravam');
 
 select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>',
-  E'<pag><detPag><tPag>90</tPag></detPag><detPag><tPag> \n90\t </tPag></detPag></pag></infNFe>'))->>'motivo'
-  from inbox_fixture where n=9), 'sem_pagamento', 'todos os meios 90 recusam bonificação, inclusive com espaços');
+  E'<pag><detPag><tPag>90</tPag></detPag><detPag><tPag> \n90\t </tPag></detPag></pag></infNFe>'))->>'resultado'
+  from inbox_fixture where n=90), 'entrou', 'todos os meios 90 guardam bonificação, inclusive com espaços');
 
 select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>',
   '<pag><detPag><tPag>90</tPag></detPag></pag></infNFe>'))->>'mensagem'
-  from inbox_fixture where n=9), 'Esta NF-e declara sem pagamento (bonificação, brinde ou remessa). Ela não gera conta a pagar.', 'sem pagamento explica por que não gera conta');
+  from inbox_fixture where n=90), 'Sem pagamento: não gera conta a pagar. XML guardado para a contadora.', 'sem pagamento explica por que não gera conta');
 
-select is((select count(*)::int from public.payable_nfe_inbox where nfe_key = (select chave from inbox_fixture where n=9)), 0, 'sem pagamento não grava');
+select is((select count(*)::int from public.payable_nfe_inbox where nfe_key = (select chave from inbox_fixture where n=90)), 1, 'sem pagamento guarda o XML');
 
 select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>',
   '<pag><detPag><tPag>90</tPag></detPag><detPag><tPag>15</tPag></detPag></pag></infNFe>'))->>'resultado'
