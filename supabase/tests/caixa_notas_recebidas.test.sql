@@ -222,13 +222,16 @@ select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>', '<
 
 select is((select count(*)::int from public.payable_nfe_inbox where nfe_key = (select chave from inbox_fixture where n=9)), 0, 'itens incompletos não gravam');
 
-select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>',
-  E'<pag><detPag><tPag>90</tPag></detPag><detPag><tPag> \n90\t </tPag></detPag></pag></infNFe>'))->>'resultado'
-  from inbox_fixture where n=90), 'entrou', 'todos os meios 90 guardam bonificação, inclusive com espaços');
+-- Uma chamada só: o CTE materializado impede que a função rode duas vezes.
+select is((with envio as materialized (select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>',
+  E'<pag><detPag><tPag>90</tPag></detPag><detPag><tPag> \n90\t </tPag></detPag></pag></infNFe>')) as r
+  from inbox_fixture where n=90) select (r->>'resultado') || ' | ' || (r->>'mensagem') from envio),
+  'entrou | Sem pagamento: não gera conta a pagar. XML guardado para a contadora.',
+  'todos os meios 90 guardam bonificação, inclusive com espaços, e explicam por que não geram conta');
 
 select is((select public.receive_nfe_inbox_xml(replace(xml_text, '</infNFe>',
   '<pag><detPag><tPag>90</tPag></detPag></pag></infNFe>'))->>'mensagem'
-  from inbox_fixture where n=90), 'Sem pagamento: não gera conta a pagar. XML guardado para a contadora.', 'sem pagamento explica por que não gera conta');
+  from inbox_fixture where n=90), 'Esta nota já estava na caixa. O XML original foi preservado.', 'sem pagamento repetido mantém a mensagem de repetido');
 
 select is((select count(*)::int from public.payable_nfe_inbox where nfe_key = (select chave from inbox_fixture where n=90)), 1, 'sem pagamento guarda o XML');
 
