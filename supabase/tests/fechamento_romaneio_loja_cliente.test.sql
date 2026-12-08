@@ -164,8 +164,14 @@ select is(
 select is(
   (select (linha->>'total')::numeric
      from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
-    where linha->>'product_id' = 'teste-f2-pao'),
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
   10.00::numeric, 'Fechamento JA cobra 5 aceitos a 2 reais e ignora o dia antes da venda');
+select is(
+  (select jsonb_agg(item->>'romaneio_item_id' order by item->>'record_date')
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+     cross join lateral jsonb_array_elements(linha->'itens') item
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
+  '["98430000-0000-4000-8000-000000000022"]'::jsonb, 'so a quinta 05/11 entra; a terca 03/11, antes da venda, fica fora');
 select is(
   (select count(*)::int
      from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
@@ -198,8 +204,14 @@ select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000001
 select is(
   (select (linha->>'total')::numeric
      from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
-    where linha->>'product_id' = 'teste-f2-pao'),
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
   30.00::numeric, 'cliente desde 03/11: a terca entra (10 enviados) junto com a quinta (5 aceitos)');
+select is(
+  (select jsonb_agg(item->>'romaneio_item_id' order by item->>'record_date')
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+     cross join lateral jsonb_array_elements(linha->'itens') item
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
+  '["98430000-0000-4000-8000-000000000021","98430000-0000-4000-8000-000000000022"]'::jsonb, 'cliente desde 03/11: os itens da terca e da quinta');
 select is(
   public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->>'cliente_desde',
   '2026-11-03', 'o Fechamento informa a data da venda');
@@ -220,7 +232,7 @@ select is(
 select is(
   (select (linha->>'total')::numeric
      from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
-    where linha->>'product_id' = 'teste-f2-pao'),
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
   10.00::numeric, 'e ve a mesma conta do periodo');
 
 select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000002', true);
