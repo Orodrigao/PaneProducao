@@ -34,7 +34,13 @@ export interface RomaneioSentItemRow {
 
 export interface RomaneioReplacementPendingRow {
   product_id: string | null
+  product_name?: string | null
   pending_quantity: number | string | null
+}
+
+export interface ReposicaoSemOpcao {
+  productName: string
+  quantity: number
 }
 
 export interface RomaneioExcessRequest {
@@ -287,6 +293,52 @@ export function pendingReplacementQuantitiesByProductId(rows: RomaneioReplacemen
     quantities[row.product_id] = (quantities[row.product_id] ?? 0) + quantity
     return quantities
   }, {})
+}
+
+/**
+ * A reposição chega por produto, mas o rascunho guarda a quantidade pela chave
+ * da opção mostrada: Ciabatta da loja cliente e pão por peso usam `<id>__kg`.
+ * Na chave do produto ela ficava sem campo na tela e travava o fechamento do
+ * romaneio ("informe os produtos por peso em kg").
+ */
+export function replacementQuantitiesByOptionKey(
+  options: RomaneioProductOption[],
+  pendingByProductId: Record<string, number>,
+): Record<string, number> {
+  const quantities: Record<string, number> = {}
+  for (const [productId, quantity] of Object.entries(pendingByProductId)) {
+    if (!(quantity > 0)) continue
+    const matching = options.filter(option => option.productId === productId)
+    // Loja cliente tem uma opção por produto. Com duas (Ciabatta em un e kg),
+    // fica a de kg: a Ciabatta da loja cliente sai por peso.
+    const option = matching.length === 1
+      ? matching[0]
+      : matching.find(item => item.unit === 'kg') ?? matching[0]
+    if (option) quantities[option.key] = (quantities[option.key] ?? 0) + quantity
+  }
+  return quantities
+}
+
+/**
+ * Reposição aberta de produto que não aparece no rascunho (pão desativado no
+ * cadastro depois da conferência). Ela não entra no romaneio; a tela avisa qual
+ * é, em vez de travar o fechamento ou esconder a pendência.
+ */
+export function replacementsWithoutOption(
+  options: RomaneioProductOption[],
+  rows: RomaneioReplacementPendingRow[],
+): ReposicaoSemOpcao[] {
+  const withOption = new Set(options.map(option => option.productId))
+  const byProduct = new Map<string, ReposicaoSemOpcao>()
+  for (const row of rows) {
+    if (!row.product_id || withOption.has(row.product_id)) continue
+    const quantity = Number(row.pending_quantity)
+    if (!Number.isFinite(quantity) || quantity <= 0) continue
+    const current = byProduct.get(row.product_id)
+    if (current) current.quantity += quantity
+    else byProduct.set(row.product_id, { productName: row.product_name?.trim() || row.product_id, quantity })
+  }
+  return [...byProduct.values()]
 }
 
 export function filterPendingRomaneioBreads<T extends { id: string }>(

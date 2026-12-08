@@ -2468,17 +2468,30 @@ values ('98410000-0000-4000-8000-000000000001', '[TESTE] Comprador JA', 'ja@exem
   7, null, true)
 on conflict (id) do update set name = excluded.name, contact = excluded.contact,
   payment_term_days = excluded.payment_term_days, default_tier_id = excluded.default_tier_id, active = true;
-insert into public.lojas_cliente (id, destination_code, name, customer_id, finance_category_id, origin, starts_on, enabled)
-select 'ex', 'EX', 'Buck (EX)', customer.id, category.id, 'romaneio_ex', date '2026-08-31', true
+-- Loja ligada precisa de destinatario: o da EX copia a migration (o mesmo de
+-- producao); o da JA e ficticio.
+insert into public.lojas_cliente (id, destination_code, name, customer_id, finance_category_id, origin, starts_on, enabled,
+  razao_social, cnpj, cidade, cliente_desde)
+select 'ex', 'EX', 'Buck (EX)', customer.id, category.id, 'romaneio_ex', date '2026-08-31', true,
+  'Buck Comércio de Alimentos LTDA - ME', '28.994.014/0001-97', 'Caxias do Sul, RS', date '2026-01-01'
 from public.customers customer cross join public.finance_categories category
 where customer.id = '60000000-0000-4000-8000-000000000009' and category.key = 'buck_ex'
-on conflict (id) do update set customer_id = excluded.customer_id, starts_on = excluded.starts_on, enabled = true;
+on conflict (id) do update set customer_id = excluded.customer_id, starts_on = excluded.starts_on, enabled = true,
+  razao_social = excluded.razao_social, cnpj = excluded.cnpj, cidade = excluded.cidade,
+  cliente_desde = excluded.cliente_desde;
 update public.lojas_cliente set customer_id = '98410000-0000-4000-8000-000000000001',
-  starts_on = date_trunc('week', private.data_na_padaria())::date - 21 + 2, enabled = true where id = 'ja';
+  starts_on = date_trunc('week', private.data_na_padaria())::date - 21 + 2, enabled = true,
+  razao_social = '[TESTE] Comprador JA Ltda', cnpj = '11.111.111/0001-11', cidade = '[TESTE] Porto Alegre, RS',
+  cliente_desde = null
+where id = 'ja';
 
 insert into public.breads (id, name, days, active, unit, is_special, is_shelf)
 values ('teste-loja-cliente', '[TESTE] Pao Loja Cliente', '{0,1,2,3,4,5,6}', true, 'un', false, false)
 on conflict (id) do update set name = excluded.name, active = true;
+-- Troca de preco com data feita a mao num roteiro anterior ficaria no historico
+-- e mudaria a conta: o historico dos itens ficticios recomeca a cada seed.
+delete from public.buck_price_history where price_tier_item_id in (
+  '98410000-0000-4000-8000-000000000002', '98410000-0000-4000-8000-000000000003');
 insert into public.price_tier_items (id, tier_id, product_id, product_source, product_name, unit_price, pricing_unit, pack_size, active)
 values ('98410000-0000-4000-8000-000000000002', private.buck_tier_id(), 'teste-loja-cliente',
   'bread', '[TESTE] Pao Loja Cliente', 5, 'un', 1, true),

@@ -5,7 +5,16 @@ import { useRouter } from 'next/navigation'
 import { AlertTriangle, ChevronLeft, CircleDollarSign, PackageCheck, Printer, RotateCw } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { getCurrentUser, roleColor, type AppUser } from '@/lib/auth'
-import { canPerformRomaneioAction, loadCurrentRomaneioPermissions } from '@/lib/romaneioPermissions'
+import { formatDateBR } from '@/lib/utils'
+import { canPerformRomaneioAction, loadCurrentRomaneioPermissions, type RomaneioPermissions } from '@/lib/romaneioPermissions'
+import {
+  fechamentoChamada,
+  fechamentoLojas,
+  fechamentoSelecaoDaUrl,
+  loadLojasClienteRomaneio,
+  type FechamentoSelecaoInicial,
+  type LojasClienteCarregadas,
+} from '@/lib/lojasCliente'
 import { isBuckPriceTierName, type RomaneioBillingRow } from '@/lib/romaneioBilling'
 import {
   billingRowPeriodLabel,
@@ -24,7 +33,7 @@ import {
 import PeriodFilter from '@/components/reports/PeriodFilter'
 import KPICard from '@/components/reports/KPICard'
 import FechamentoExCobrancas from '@/components/romaneio/FechamentoExCobrancas'
-import FechamentoExPrint, { rowNameWithPeriod } from '@/components/romaneio/FechamentoExPrint'
+import FechamentoExPrint, { lugarDoDestino, rowNameWithPeriod, type FechamentoDestinatario } from '@/components/romaneio/FechamentoExPrint'
 
 interface Destination {
   id: string
@@ -60,8 +69,8 @@ function toISODate(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
-function periodKey(range: { from: Date; to: Date }) {
-  return `${toISODate(range.from)}|${toISODate(range.to)}`
+function periodKey(range: { from: Date; to: Date }, lojaId: string) {
+  return `${lojaId}|${toISODate(range.from)}|${toISODate(range.to)}`
 }
 
 function errorMessage(error: unknown) {
@@ -103,6 +112,11 @@ function correctionOptionsForRow(row: RomaneioBillingRow, prices: PriceTierItem[
 export default function RelatorioRomaneiosEX() {
   const router = useRouter()
   const [user, setUser] = useState<AppUser | null>(null)
+  // Loja e período vindos de um atalho (Contas a receber). Indefinido até ler o endereço.
+  const [selecaoInicial, setSelecaoInicial] = useState<FechamentoSelecaoInicial | undefined>(undefined)
+  // EX hoje; a JA entra quando for ligada como cliente.
+  const [lojasCarregadas, setLojasCarregadas] = useState<LojasClienteCarregadas | null>(null)
+  const [lojaId, setLojaId] = useState<string | null>(null)
   const [range, setRange] = useState<{ from: Date; to: Date } | null>(null)
   const [destination, setDestination] = useState<Destination | null>(null)
   const [buckTier, setBuckTier] = useState<PriceTier | null>(null)
@@ -117,55 +131,96 @@ export default function RelatorioRomaneiosEX() {
   const [updating, setUpdating] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [canCorrectExtra, setCanCorrectExtra] = useState(false)
+  const [permissions, setPermissions] = useState<RomaneioPermissions>([])
   const [linkingRowKey, setLinkingRowKey] = useState<string | null>(null)
   const [linkTargetKey, setLinkTargetKey] = useState('')
   const [savingLink, setSavingLink] = useState(false)
   const [actionMessage, setActionMessage] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  // Nova tentativa da lista de lojas: o Atualizar refaz quando ela falhou.
+  const [lojasTentativa, setLojasTentativa] = useState(0)
   // Só vale a resposta da última leitura pedida: trocar o período depressa
   // não deixa a resposta de um período antigo por cima da nova.
   const latestLoad = useRef(0)
 
   useEffect(() => {
     setUser(getCurrentUser())
+    setSelecaoInicial(fechamentoSelecaoDaUrl(window.location.search))
     loadCurrentRomaneioPermissions()
-      .then(permissions => setCanCorrectExtra(canPerformRomaneioAction(permissions, 'manage', 'ex')))
-      .catch(() => setCanCorrectExtra(false))
+      .then(setPermissions)
+      .catch(() => setPermissions([]))
   }, [])
 
+  useEffect(() => {
+    // Resposta de tentativa antiga (ou do efeito repetido em desenvolvimento) não vale.
+    let atual = true
+    loadLojasClienteRomaneio()
+      .then(carregadas => {
+        if (!atual) return
+        setLojasCarregadas(carregadas)
+        setLoadError(null)
+      })
+      .catch(error => { if (atual) setLoadError(errorMessage(error)) })
+    return () => { atual = false }
+  }, [lojasTentativa])
+
+  const atualizar = () => {
+    if (lojasCarregadas) {
+      setReloadKey(value => value + 1)
+      return
+    }
+    setLoadError(null)
+    setLojasTentativa(value => value + 1)
+  }
+
+  const lojas = lojasCarregadas ? fechamentoLojas(lojasCarregadas) : []
+  const lojaEscolhida = lojaId ?? selecaoInicial?.lojaId ?? null
+  const loja = lojas.find(item => item.lojaId === lojaEscolhida) ?? lojas[0] ?? null
+  // Antes de saber a loja, o texto da tela é o de sempre (EX).
+  const codigo = loja?.destinationCode ?? 'EX'
+  const canCorrectExtra = !!loja && canPerformRomaneioAction(permissions, 'manage', loja.destinationCode.toLowerCase())
+  const lojaCadastro = lojasCarregadas?.lojas.find(item => item.id === loja?.lojaId) ?? null
+  // Valores simples para a leitura: a lista de lojas é recriada a cada desenho.
+  const lojaAtualId = loja?.lojaId ?? null
+  const lojaAtualCodigo = loja?.destinationCode ?? null
+
   const loadReport = useCallback(async () => {
-    if (!range) return
+    if (!range || !lojaAtualId || !lojaAtualCodigo) return
     const load = latestLoad.current + 1
     latestLoad.current = load
     const isCurrent = () => latestLoad.current === load
-    const key = periodKey(range)
+    const key = periodKey(range, lojaAtualId)
     setLoading(true)
     setLoadError(null)
     setUpdating(false)
     try {
       const [destinationRes, tiersRes] = await Promise.all([
         // Sem depender da caixa: producao grava 'EX' e o Banco Preview grava 'ex'.
-        supabase.from('destinations').select('id,name,code').ilike('code', 'EX').eq('active', true).maybeSingle(),
+        supabase.from('destinations').select('id,name,code').ilike('code', lojaAtualCodigo).eq('active', true).maybeSingle(),
         supabase.from('price_tiers').select('id,name').eq('active', true).order('name'),
       ])
       if (!isCurrent()) return
       if (destinationRes.error) throw destinationRes.error
       if (tiersRes.error) throw tiersRes.error
 
-      const exDestination = destinationRes.data as Destination | null
+      const lojaDestination = destinationRes.data as Destination | null
       const tier = ((tiersRes.data || []) as PriceTier[]).find(item => isBuckPriceTierName(item.name)) || null
-      setDestination(exDestination)
+      setDestination(lojaDestination)
       setBuckTier(tier)
 
-      if (!exDestination) {
+      if (!lojaDestination) {
         setPrices([])
         setLoaded(null)
         return
       }
 
+      const chamada = fechamentoChamada(
+        { lojaId: lojaAtualId, destinationCode: lojaAtualCodigo },
+        toISODate(range.from),
+        toISODate(range.to),
+      )
       const [fechamentoRes, tierPricesRes] = await Promise.all([
-        supabase.rpc('list_romaneio_ex_fechamento', { p_de: toISODate(range.from), p_ate: toISODate(range.to) }),
+        supabase.rpc(chamada.fn, chamada.args),
         tier
           ? supabase
             .from('price_tier_items')
@@ -192,14 +247,14 @@ export default function RelatorioRomaneiosEX() {
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [range])
+  }, [range, lojaAtualId, lojaAtualCodigo])
 
   useEffect(() => {
     loadReport()
   }, [loadReport, reloadKey])
 
   // Enquanto carrega, ou se a resposta é de outro período, não há número.
-  const fechamento = !loading && range && loaded?.key === periodKey(range) ? loaded.fechamento : null
+  const fechamento = !loading && range && loja && loaded?.key === periodKey(range, loja.lojaId) ? loaded.fechamento : null
   const billing = fechamento?.toBill ?? EMPTY_BILLING
   const billed = fechamento?.billed ?? []
   const showsBilled = fechamento?.showsBilled ?? false
@@ -216,7 +271,14 @@ export default function RelatorioRomaneiosEX() {
   const tableTitle = showsBilled ? 'A cobrar' : 'Itens para fechamento'
   const emptyText = showsBilled
     ? 'Nada a cobrar no período fora das semanas já cobradas.'
-    : 'Nenhum romaneio enviado para a EX no período.'
+    : `Nenhum romaneio enviado para a ${codigo} no período.`
+  // Dias antes da venda não entram: a loja era própria.
+  const clienteDesdeNotice = loja && codigo !== 'EX' && loja.clienteDesde && rangeFrom && loja.clienteDesde > rangeFrom
+    ? `A ${codigo} é cliente desde ${formatDateBR(loja.clienteDesde)}: os romaneios antes disso não entram.`
+    : null
+  const recipient: FechamentoDestinatario | null = lojaCadastro?.razaoSocial && lojaCadastro.cnpj
+    ? { store: destination?.name || codigo, company: lojaCadastro.razaoSocial, cnpj: lojaCadastro.cnpj }
+    : null
 
   const startLinking = (row: RomaneioBillingRow) => {
     const options = correctionOptionsForRow(row, prices)
@@ -267,7 +329,7 @@ export default function RelatorioRomaneiosEX() {
   const renderExtraCorrection = (row: RomaneioBillingRow) => {
     if (row.productSource !== 'extra' || !row.issues.includes('missing_price')) return null
     if (!canCorrectExtra) {
-      return <div style={{ marginTop: 8, color: 'var(--ink-soft)', fontSize: 12 }}>Quem administra os romaneios da EX pode vincular este lançamento.</div>
+      return <div style={{ marginTop: 8, color: 'var(--ink-soft)', fontSize: 12 }}>Quem administra os romaneios da {codigo} pode vincular este lançamento.</div>
     }
     const options = correctionOptionsForRow(row, prices)
     const isOpen = linkingRowKey === row.key
@@ -317,6 +379,9 @@ export default function RelatorioRomaneiosEX() {
     <>
       {range && fechamento && (
         <FechamentoExPrint
+          codigo={codigo}
+          lugar={lugarDoDestino(destination?.name, codigo)}
+          recipient={recipient}
           rows={billing.rows}
           total={billing.total}
           period={{ from: rangeFrom, to: rangeTo }}
@@ -336,7 +401,7 @@ export default function RelatorioRomaneiosEX() {
               </button>
               <div className="ps-mark">P</div>
               <div className="ps-brand">
-                <b>Romaneios EX</b>
+                <b>Romaneios {codigo}</b>
                 <span>Fechamento e cobrança</span>
               </div>
             </div>
@@ -349,17 +414,35 @@ export default function RelatorioRomaneiosEX() {
           </header>
 
           <div className="ps-scroll ps-pad">
-            <h1 className="ps-page-title">🚚 Fechamento EX</h1>
-            <p className="ps-page-lead">Cobrança dos pães enviados à EX pela Tabela BUCK, com o preço do dia de cada romaneio.</p>
+            <h1 className="ps-page-title">🚚 Fechamento {codigo}</h1>
+            <p className="ps-page-lead">Cobrança dos pães enviados à {codigo} pela Tabela BUCK, com o preço do dia de cada romaneio.</p>
             <p className="ps-hint" style={{ marginTop: -6 }}>
               {showsBilled
                 ? 'Semana já cobrada aparece com o que foi cobrado, inteira no período que contém o domingo dela; o resto sai pelo preço do dia.'
                 : 'Semana já cobrada: o valor cobrado fica no Contas a receber e pode diferir desta conta.'}
             </p>
 
+            {lojas.length > 1 && (
+              <div className="ps-presets" role="group" aria-label="Loja cliente" style={{ marginBottom: 10 }}>
+                {lojas.map(item => (
+                  <button
+                    key={item.lojaId}
+                    className={`ps-preset ${item.lojaId === loja?.lojaId ? 'active' : ''}`}
+                    aria-pressed={item.lojaId === loja?.lojaId}
+                    onClick={() => setLojaId(item.lojaId)}
+                    disabled={loading}
+                  >
+                    {item.destinationCode}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="ps-filters" style={{ alignItems: 'center' }}>
-              <PeriodFilter defaultPreset="30d" onChange={setRange} />
-              <button className="ps-btn ghost sm" onClick={() => setReloadKey(value => value + 1)} disabled={loading}>
+              {selecaoInicial !== undefined && (
+                <PeriodFilter defaultPreset="30d" initialCustom={selecaoInicial.periodo} onChange={setRange} />
+              )}
+              <button className="ps-btn ghost sm" onClick={atualizar} disabled={loading}>
                 <RotateCw size={14}/> Atualizar
               </button>
               <button className="ps-btn ghost sm" onClick={() => router.push('/tabelas-preco')}>
@@ -376,17 +459,23 @@ export default function RelatorioRomaneiosEX() {
             {updating && !loadError && (
               <div className="ps-warning danger" role="alert">
                 <AlertTriangle size={16}/>
-                O sistema está sendo atualizado: o Fechamento EX volta em alguns minutos. Toque em Atualizar.
+                O sistema está sendo atualizado: o Fechamento {codigo} volta em alguns minutos. Toque em Atualizar.
               </div>
             )}
             {actionMessage && (
               <div className="ps-warning" role="status">{actionMessage}</div>
             )}
-            {!loadError && destination === null && range && !loading && (
-              <div className="ps-warning danger" role="alert">O destino EX não está ativo no cadastro de destinos.</div>
+            {!loadError && lojasCarregadas && !loja && (
+              <div className="ps-warning danger" role="alert">Sem permissão para ver o Fechamento de uma loja cliente.</div>
+            )}
+            {!loadError && loja && destination === null && range && !loading && (
+              <div className="ps-warning danger" role="alert">O destino {codigo} não está ativo no cadastro de destinos.</div>
+            )}
+            {clienteDesdeNotice && (
+              <p className="ps-hint" role="status">{clienteDesdeNotice}</p>
             )}
             {!loadError && destination && !buckTier && !loading && (
-              <div className="ps-warning danger" role="alert">A tabela de preço ativa “BUCK” não foi encontrada.</div>
+              <div className="ps-warning danger" role="alert">A tabela de preço ativa “BUCK” não foi encontrada ou não está liberada para o seu acesso.</div>
             )}
             {!loadError && buckTier && prices.length === 0 && !loading && (
               <div className="ps-warning" role="alert">
@@ -418,7 +507,7 @@ export default function RelatorioRomaneiosEX() {
               </div>
             )}
 
-            {!fechamento && loading && (
+            {!fechamento && (loading || (!lojasCarregadas && !loadError)) && (
               <p role="status" style={{ color: 'var(--ink-soft)', fontSize: 13, margin: '14px 0' }}>Carregando o fechamento…</p>
             )}
 
@@ -508,7 +597,7 @@ export default function RelatorioRomaneiosEX() {
                   <div className="ps-totalbar" style={{ marginTop: 16 }}>
                     <div className="ps-total-num">
                       <b>{billing.hasBlockingIssues ? 'Pendente' : formatBRL(billing.total)}</b>
-                      <span>{printBlockedReason ?? (showsBilled ? 'a cobrar da EX no período' : 'total da cobrança EX')}</span>
+                      <span>{printBlockedReason ?? (showsBilled ? `a cobrar da ${codigo} no período` : `total da cobrança ${codigo}`)}</span>
                     </div>
                     <button className="ps-save" onClick={() => window.print()} disabled={!canPrint}>
                       <PackageCheck size={16}/> Imprimir cobrança
