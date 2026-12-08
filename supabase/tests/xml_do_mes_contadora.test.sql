@@ -45,6 +45,10 @@ select is((select inbox_detail from public.list_nfe_inbox(1000) where inbox_nfe_
   'Sem pagamento: não gera conta a pagar.', 'detalhe de sem pagamento é claro');
 select is((select public.receive_nfe_inbox_xml(xml_text)->>'resultado' from fixture where n=4), 'entrou', 'pagamento misto 90 e 15 é aceito');
 select is((select payment_kind from public.payable_nfe_inbox where nfe_key=(select chave from fixture where n=4)), 'a_pagar', 'misto continua a pagar');
+select is((select x.r->>'resultado' || ' | ' || (x.r->>'mensagem') from fixture f
+  cross join lateral (select public.receive_nfe_inbox_xml(replace(f.xml_text,'<tPag>15</tPag>','<tPag>90</tPag>')) as r) x where f.n=4),
+  'ja_existia | Esta nota já estava na caixa. O XML original foi preservado.', 'repetido só com pagamento 90 mantém a mensagem de repetido');
+select is((select payment_kind from public.payable_nfe_inbox where nfe_key=(select chave from fixture where n=4)), 'a_pagar', 'repetido não troca a marca guardada');
 select is((select public.receive_nfe_inbox_xml(replace(xml_text,'55800425000177','95000000000270'))->>'motivo' from fixture where n=14),
   'destinatario_fora', 'outro destinatário continua recusado');
 select is((select public.receive_nfe_inbox_xml(replace(xml_text,'<cStat>100</cStat>','<cStat>110</cStat>'))->>'motivo' from fixture where n=14),

@@ -29,9 +29,12 @@ export default function NfePacoteMesPanel({ refreshKey }: { refreshKey: unknown 
       if (atual === request.current) setError(err instanceof Error ? err.message : 'Não foi possível carregar o mês.')
     } finally { if (atual === request.current) setLoading(false) }
   }, [mes])
+  // Trocar o mês apaga o resultado anterior; recarregar a caixa só atualiza o resumo.
   useEffect(() => {
     setResumo(null)
     setPronto(null)
+  }, [mes])
+  useEffect(() => {
     void reload()
     return () => { request.current += 1 }
   }, [reload, refreshKey])
@@ -90,7 +93,7 @@ export default function NfePacoteMesPanel({ refreshKey }: { refreshKey: unknown 
           <b>{empresa.sigla}: {empresa.com_xml} com XML, {empresa.sem_xml} sem XML</b>
           <p>{[empresa.canceladas ? empresa.canceladas + ' canceladas' : '', empresa.denegadas ? empresa.denegadas + ' denegadas' : '',
             empresa.sem_pagamento ? empresa.sem_pagamento + ' sem pagamento' : ''].filter(Boolean).join(', ')}</p>
-          {!empresa.robo_ligado && <p>{empresa.sigla}: robô desligado, o pacote só tem os XML enviados à mão.</p>}
+          {!empresa.robo_ligado && <p>{empresa.sigla}: busca automática não confirmada (robô sem acesso ou sem resultado registrado). O pacote traz os XML já guardados no ERP; confira na lista se falta alguma nota.</p>}
           {ultima && <p>Último pacote gerado em {dataBrasilia(ultima.gerado_em)} por {ultima.gerado_por} (geração {ultima.numero}).</p>}
           {ultima && <p>{empresa.mudaram} notas mudaram desde o último pacote.</p>}
           <button className="ps-btn primary" disabled={gerando !== null || loading} onClick={() => void baixar(empresa.cnpj)}>

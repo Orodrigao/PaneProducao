@@ -252,7 +252,8 @@ begin
       resultado := 'ja_existia'; mensagem := 'Esta nota já estava na caixa. O XML original foi preservado.';
     end if;
   end if;
-  if nota->>'payment_kind' = 'sem_pagamento' then
+  -- Repetido mantém a mensagem de repetido: nada novo foi guardado.
+  if resultado <> 'ja_existia' and nota->>'payment_kind' = 'sem_pagamento' then
     mensagem := 'Sem pagamento: não gera conta a pagar. XML guardado para a contadora.';
   end if;
   return jsonb_build_object('resultado', resultado, 'motivo', null, 'mensagem', mensagem,
@@ -465,7 +466,7 @@ begin
   return alteradas;
 end;
 $$;
-select private.nfe_pacote_reabrir_sem_pagamento();
+-- A execução fica na migration seguinte, fora desta transação que segura a caixa.
 
 create table private.nfe_pacote_geracoes (
   id uuid primary key default gen_random_uuid(),

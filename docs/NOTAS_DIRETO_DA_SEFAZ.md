@@ -481,7 +481,12 @@ arquivos ou 4 GB. Não há envio automático, coleta de eventos nem garantia de
 guarda fora do banco. A conservação a longo prazo depende dos backups e da
 retenção do banco; o ZIP baixado é uma cópia adicional.
 
-O aviso de robô desligado usa as empresas cadastradas e o último resultado
+Limite conhecido da comparação: se uma nota sai do mês depois de gerada (por
+exemplo, o robô perde a data de emissão dela), o resumo conta a mudança, mas a
+lista da geração seguinte só traz as chaves atuais e não aponta qual saiu. Se
+era a única nota da empresa no mês, a empresa some do resumo daquele mês.
+
+O aviso de busca automática não confirmada usa as empresas cadastradas e o último resultado
 registrado da busca. Sem resultado ou com `sem_token`, não há cobertura
 automática confirmada. Ele não consulta tokens e pode levar até a próxima
 rodada para refletir uma troca de configuração. XML já guardado continua no
