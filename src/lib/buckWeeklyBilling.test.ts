@@ -245,8 +245,17 @@ describe('lojas clientes', () => {
     expect(supabase.rpc).toHaveBeenCalledTimes(1)
   })
 
-  it('bloqueio JA leva ao romaneio da loja, sem indicar Fechamento EX', () => {
-    expect(buckWeekBlock({ destination_code: 'JA', amount: 10, linhas: 1, problemas: ['suspicious_quantity'] }))
-      .toMatchObject({ href: '/romaneio', label: 'Abrir Romaneio JA' })
+  it('bloqueio JA leva ao Fechamento JA, já na semana bloqueada', () => {
+    expect(buckWeekBlock({
+      loja_cliente_id: 'ja', destination_code: 'JA', period_start: '2026-12-14', period_end: '2026-12-20',
+      amount: 10, linhas: 1, problemas: ['suspicious_quantity'],
+    })).toMatchObject({ href: '/relatorios/romaneios?loja=ja&de=2026-12-14&ate=2026-12-20', label: 'Abrir Fechamento JA' })
+  })
+
+  it('bloqueio EX da lista nova também abre a semana no Fechamento EX', () => {
+    expect(buckWeekBlock({
+      loja_cliente_id: 'ex', destination_code: 'EX', period_start: '2026-11-30', period_end: '2026-12-06',
+      amount: 10, linhas: 1, problemas: ['unit_mismatch'],
+    })).toMatchObject({ href: '/relatorios/romaneios?loja=ex&de=2026-11-30&ate=2026-12-06', label: 'Abrir Fechamento EX' })
   })
 })

@@ -57,6 +57,19 @@ create function pg_temp.limpar() returns void language sql as $$
   $remote$);
 $$;
 
+-- Cobranca JA de rodada interrompida segura a semana: sai antes de tudo.
+create function pg_temp.limpar_cliente() returns void language sql as $f$
+  select extensions.dblink_exec('pr511_setup', $remote$
+    delete from public.receivable_romaneio_lines where receivable_id in (
+      select id from public.receivables where request_id::text like '98430000-%');
+    delete from public.receivable_adjustments where receivable_id in (
+      select id from public.receivables where request_id::text like '98430000-%');
+    delete from public.receivables where request_id::text like '98430000-%';
+    delete from public.romaneio_items where romaneio_id::text like '98430000-%';
+    delete from public.romaneios where id::text like '98430000-%';
+  $remote$);
+$f$;
+select pg_temp.limpar_cliente();
 select pg_temp.limpar();
 
 -- Pao proprio na Tabela Buck a 5,00/un e tres romaneios da EX, um em cada
@@ -423,17 +436,6 @@ select is(
 
 -- F/G. Confirmacao semanal JA e troca usam a mesma trava da EX.
 -- Acrescimo: os cenarios A-E acima permanecem intactos.
-create function pg_temp.limpar_cliente() returns void language sql as $f$
-  select extensions.dblink_exec('pr511_setup', $remote$
-    delete from public.receivable_romaneio_lines where receivable_id in (
-      select id from public.receivables where request_id::text like '98430000-%');
-    delete from public.receivable_adjustments where receivable_id in (
-      select id from public.receivables where request_id::text like '98430000-%');
-    delete from public.receivables where request_id::text like '98430000-%';
-    delete from public.romaneio_items where romaneio_id::text like '98430000-%';
-    delete from public.romaneios where id::text like '98430000-%';
-  $remote$);
-$f$;
 select pg_temp.limpar_cliente();
 select extensions.dblink_exec('pr511_setup', $remote$
   insert into public.romaneios(id,destination_id,record_date,trip_number,status,created_by)

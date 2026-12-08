@@ -1,6 +1,7 @@
-// Documento impresso do Fechamento EX. Mostra o mesmo que a tela: as semanas já
-// cobradas, com o valor cobrado, e o que falta cobrar pelo preço do dia de cada
-// romaneio. O total "a cobrar" nunca inclui semana já cobrada.
+// Documento impresso do Fechamento de uma loja cliente (EX, JA). Mostra o mesmo
+// que a tela: as semanas já cobradas, com o valor cobrado, e o que falta cobrar
+// pelo preço do dia de cada romaneio. O total "a cobrar" nunca inclui semana já
+// cobrada. O destinatário vem do cadastro da loja cliente.
 
 import { formatDateBR } from '@/lib/utils'
 import {
@@ -18,10 +19,26 @@ const PANE_SENDER = {
   cnpj: '55.800.425/0001-77',
 }
 
-const BUCK_RECIPIENT = {
+export interface FechamentoDestinatario {
+  store: string
+  company: string
+  cnpj: string
+}
+
+// Só na janela do deploy (site novo, banco antigo), quando o cadastro ainda não
+// tem o destinatário: o impresso da EX continua com os dados de sempre.
+const BUCK_RECIPIENT: FechamentoDestinatario = {
   store: 'EX — Exposição',
   company: 'Buck Comércio de Alimentos LTDA - ME',
   cnpj: '28.994.014/0001-97',
+}
+
+/** "EX — Exposição" vira "Exposição"; nome sem o código fica como está. */
+export function lugarDoDestino(name: string | null | undefined, codigo: string): string {
+  const nome = (name || '').trim()
+  const partes = /^([A-Za-z0-9]+)\s*[—–-]\s*(.+)$/.exec(nome)
+  const semCodigo = partes && partes[1].toUpperCase() === codigo.toUpperCase() ? partes[2].trim() : nome
+  return semCodigo || codigo
 }
 
 const SECTION_TITLE = { margin: '16px 0 6px', fontSize: 12, textTransform: 'uppercase', letterSpacing: '.08em' } as const
@@ -78,6 +95,9 @@ function BilledWeekPrint({ cobranca }: { cobranca: FechamentoExCobranca }) {
 }
 
 export default function FechamentoExPrint({
+  codigo,
+  lugar,
+  recipient,
   rows,
   total,
   period,
@@ -86,6 +106,11 @@ export default function FechamentoExPrint({
   billed,
   billedTotal,
 }: {
+  /** Código da loja cliente: 'EX', 'JA'. */
+  codigo: string
+  /** Para onde os pães foram: 'Exposição', 'Jardim América'. */
+  lugar: string
+  recipient: FechamentoDestinatario | null
   rows: RomaneioExBillingRow[]
   total: number
   period: { from: string; to: string }
@@ -94,12 +119,13 @@ export default function FechamentoExPrint({
   billed: FechamentoExCobranca[]
   billedTotal: number
 }) {
+  const destinatario = recipient ?? (codigo === 'EX' ? BUCK_RECIPIENT : null)
   return (
     <section id="romaneios-ex-print" aria-hidden="true">
       <header className="rom-ex-print-header">
         <div>
-          <h1>Fechamento de Romaneios — EX</h1>
-          <p>Base para cobrança dos pães enviados à Exposição.</p>
+          <h1>Fechamento de Romaneios — {codigo}</h1>
+          <p>Base para cobrança dos pães enviados à {lugar}.</p>
         </div>
         <div className="rom-ex-print-meta">
           <span>Período</span>
@@ -124,9 +150,18 @@ export default function FechamentoExPrint({
         </section>
         <section>
           <h2>Destinatário / cobrança</h2>
-          <b>{BUCK_RECIPIENT.store}</b>
-          <p>{BUCK_RECIPIENT.company}</p>
-          <p>CNPJ: {BUCK_RECIPIENT.cnpj}</p>
+          {destinatario ? (
+            <>
+              <b>{destinatario.store}</b>
+              <p>{destinatario.company}</p>
+              <p>CNPJ: {destinatario.cnpj}</p>
+            </>
+          ) : (
+            <>
+              <b>{codigo}</b>
+              <p>Destinatário sem razão social ou CNPJ no cadastro da loja cliente.</p>
+            </>
+          )}
         </section>
       </div>
 
@@ -175,7 +210,7 @@ export default function FechamentoExPrint({
 
       <footer className="rom-ex-print-signatures">
         <div>Conferido pela Pane</div>
-        <div>Conferido pela EX</div>
+        <div>Conferido pela {codigo}</div>
       </footer>
     </section>
   )

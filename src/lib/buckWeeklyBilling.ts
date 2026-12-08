@@ -5,6 +5,7 @@
 // a validação de tela, para o recado chegar antes do envio, e as chamadas.
 
 import { supabase } from '@/lib/supabase'
+import { fechamentoHref } from '@/lib/lojasCliente'
 
 export type BuckBillingProblem = 'missing_price' | 'unit_mismatch' | 'suspicious_quantity'
 export type BuckAdjustmentKind = 'produto_sem_romaneio' | 'preco_combinado' | 'acerto'
@@ -226,10 +227,17 @@ export interface BuckWeekBlock {
  * Problema desconhecido vindo do banco bloqueia com recado genérico: nunca vira
  * cobrança liberada por engano.
  */
-export function buckWeekBlock(week: Pick<BuckWeekToBillRow, 'problemas' | 'amount' | 'linhas' | 'destination_code'>): BuckWeekBlock | null {
+export function buckWeekBlock(
+  week: Pick<BuckWeekToBillRow, 'problemas' | 'amount' | 'linhas' | 'destination_code' | 'loja_cliente_id'>
+    & Partial<Pick<BuckWeekToBillRow, 'period_start' | 'period_end'>>,
+): BuckWeekBlock | null {
   const problemas = week.problemas ?? []
-  const href = week.destination_code && week.destination_code !== 'EX' ? '/romaneio' : '/relatorios/romaneios'
-  const label = week.destination_code && week.destination_code !== 'EX' ? 'Abrir Romaneio ' + week.destination_code : 'Abrir Fechamento EX'
+  // O Fechamento da loja, já na semana bloqueada, mostra o lançamento a conferir.
+  // Semana da resposta legada (janela do deploy) é sempre da EX.
+  const href = week.loja_cliente_id
+    ? fechamentoHref(week.loja_cliente_id, week.period_start, week.period_end)
+    : '/relatorios/romaneios'
+  const label = 'Abrir Fechamento ' + (week.destination_code || 'EX')
   if (problemas.includes('missing_price')) {
     return { message: 'Há produto sem preço na Tabela BUCK nesta semana.', href: '/tabelas-preco', label: 'Abrir Tabela Buck' }
   }

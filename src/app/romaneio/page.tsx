@@ -19,6 +19,8 @@ import {
   normalizeRomaneioQty,
   orderQuantitiesByBreadId,
   pendingReplacementQuantitiesByProductId,
+  replacementQuantitiesByOptionKey,
+  replacementsWithoutOption,
   parseRomaneioQty,
   romaneioCandidateBreadIds,
   romaneioEmptyDraftReason,
@@ -32,6 +34,7 @@ import {
   type RomaneioOrderRow,
   type RomaneioProductionComposition,
   type RomaneioReplacementPendingRow,
+  type ReposicaoSemOpcao,
   type RomaneioSentItemRow,
   type RomaneioProductOption,
   type RomaneioUnit,
@@ -41,6 +44,14 @@ import {
   formatRomaneioTime as fmtTime,
 } from '@/lib/romaneioDateTime'
 import { canSeeRomaneio } from '@/lib/romaneioAccess'
+import {
+  destinatarioDoCadastro,
+  loadLojasClienteRomaneio,
+  lojaClienteNoDia,
+  segueRegrasDeCliente,
+  type DestinatarioImpresso,
+  type LojaClienteRomaneio,
+} from '@/lib/lojasCliente'
 import RomaneioSentSummary from '@/components/romaneio/RomaneioSentSummary'
 import { validateRomaneioConference, type RomaneioConferenceVerdict } from '@/lib/romaneioConference'
 import {
@@ -62,7 +73,7 @@ interface RomItem { id:string; romaneio_id:string; product_id:string; product_so
 interface RomaneioProductionCompositionRow { bread_id:string; planned_quantity:number|string|null; frozen_quantity:number|string|null; leftover_quantity:number|string|null; new_quantity:number|string|null }
 interface CriarDraftCompositionStorage { [breadId:string]: RomaneioProductionComposition }
 interface ConfEntry { rec:number; acc:number; motivo:string; itemObs:string; refused:boolean; refuseReason:string }
-interface CriarDraft { destId:string; breads:Bread[]; qtys:Record<string,number>; orderQtys:Record<string,number>; previouslySentQtys:Record<string,number>; replacementPendingQtys?:Record<string,number>; productionCompositions?:CriarDraftCompositionStorage; planWithoutOrder?:boolean; orderRefreshFailed?:boolean; extras:Record<string,string>; trip:number; obs:string; extraInput:string }
+interface CriarDraft { destId:string; breads:Bread[]; qtys:Record<string,number>; orderQtys:Record<string,number>; previouslySentQtys:Record<string,number>; replacementPendingQtys?:Record<string,number>; replacementWithoutOption?:ReposicaoSemOpcao[]; productionCompositions?:CriarDraftCompositionStorage; planWithoutOrder?:boolean; orderRefreshFailed?:boolean; extras:Record<string,string>; trip:number; obs:string; extraInput:string }
 interface CriarDraftStorage { date:string; activeDestId:string; drafts:Record<string,CriarDraft> }
 
 const ROMANEIO_DRAFT_KEY = 'pane_romaneio_drafts_v1'
@@ -98,7 +109,14 @@ function isUniqueViolation(error: unknown) { return error instanceof Error && er
 function normalizeDestination(value: string | null | undefined) {
   return (value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
 }
-function recipientForDestination(destination: Romaneio['destinations']) {
+// Loja cliente no dia do romaneio: a razão social e o CNPJ vêm do cadastro (a
+// JA vendida deixa de ser a SF & Salute a partir da data da venda). O nome da
+// loja continua o do destino.
+function recipientForDestination(destination: Romaneio['destinations'], cadastro: DestinatarioImpresso | null = null) {
+  const base = recipientForDestinationTable(destination)
+  return cadastro ? { store: base.store, ...cadastro } : base
+}
+function recipientForDestinationTable(destination: Romaneio['destinations']) {
   const code = normalizeDestination(destination?.code)
   if (code === 'EX') return ROMANEIO_RECIPIENTS.EX
   if (code === 'JA') return ROMANEIO_RECIPIENTS.JA
@@ -201,8 +219,8 @@ function RomaneioQuantityInput({
   )
 }
 // ── Supabase ────────────────────────────────────────────────────────
-function RomaneioPrint({ rom, items, compositions = {} }: { rom: Romaneio; items: RomItem[]; compositions?: Record<string, RomaneioProductionComposition> }) {
-  const recipient = recipientForDestination(rom.destinations)
+function RomaneioPrint({ rom, items, compositions = {}, lojasCliente = [] }: { rom: Romaneio; items: RomItem[]; compositions?: Record<string, RomaneioProductionComposition>; lojasCliente?: LojaClienteRomaneio[] }) {
+  const recipient = recipientForDestination(rom.destinations, destinatarioDoCadastro(lojaClienteNoDia(lojasCliente, rom.destinations?.code, rom.record_date)))
   const totalSent = items.reduce((sum, item) => sum + Number(item.qty_sent || 0), 0)
 
   return (
@@ -318,7 +336,7 @@ async function sbDel(table:string, match:Record<string,string>) {
 }
 async function loadOpenReplacementPendings(destId: string, sourceRomaneioIds: string[]): Promise<RomaneioReplacementPendingRow[]> {
   if (!destId || sourceRomaneioIds.length === 0) return []
-  const params = `destination_id=eq.${destId}&source_romaneio_id=in.(${sourceRomaneioIds.join(',')})&status=eq.aberta&product_source=eq.bread&select=product_id,pending_quantity`
+  const params = `destination_id=eq.${destId}&source_romaneio_id=in.(${sourceRomaneioIds.join(',')})&status=eq.aberta&product_source=eq.bread&select=product_id,product_name,pending_quantity`
   return await sbGet('romaneio_replacement_pending', params) as RomaneioReplacementPendingRow[]
 }
 
@@ -376,6 +394,8 @@ export default function RomaneioPage() {
   const [screen, setScreen] = useState<Screen>('init')
   const [permissions, setPermissions] = useState<RomaneioPermissions>([])
   const [dests, setDests] = useState<Destination[]>([])
+  // EX e as lojas clientes ligadas: Ciabatta em kg, reposição e destinatário do cadastro.
+  const [lojasCliente, setLojasCliente] = useState<LojaClienteRomaneio[]>([])
   const [breads, setBreads] = useState<Bread[]>([])
   const [prices, setPrices] = useState<Record<string,number>>({})
   const [loading, setLoading] = useState(false)
@@ -431,12 +451,20 @@ export default function RomaneioPage() {
   }
 
   const loadBase = useCallback(async () => {
+    // Em paralelo, mas a falha só sobe depois das outras leituras: sessão vencida
+    // continua caindo no aviso de sessão, como antes.
+    const lojasPromise = loadLojasClienteRomaneio().then(
+      carregadas => ({ lojas: carregadas.lojas, error: null as unknown }),
+      (error: unknown) => ({ lojas: [] as LojaClienteRomaneio[], error }),
+    )
     const [ds, bds, priceRows] = await Promise.all([
       sbGet('destinations','active=eq.true&order=name.asc'),
       sbGet('breads','active=eq.true&is_pj=eq.false&order=name.asc'),
       sbGet('product_prices','active=eq.true')
     ])
-    setDests(ds); setBreads(bds)
+    const lojasResult = await lojasPromise
+    if (lojasResult.error) throw lojasResult.error
+    setDests(ds); setBreads(bds); setLojasCliente(lojasResult.lojas)
     const pm: Record<string,number> = {}
     priceRows.forEach((r:any) => { pm[r.product_id+'_'+r.destination_id] = r.unit_price })
     setPrices(pm)
@@ -509,7 +537,7 @@ export default function RomaneioPage() {
       ])
       const rom = roms[0] as Romaneio | undefined
       const replacementRows = rom
-        && normalizeDestination(rom.destinations?.code) === 'EX'
+        && segueRegrasDeCliente(lojasCliente, rom.destinations?.code, rom.record_date)
         && rom.record_date === todayKey()
         ? await loadOpenReplacementPendings(rom.destination_id, [rom.id])
         : []
@@ -590,7 +618,8 @@ export default function RomaneioPage() {
       loadPlanWithoutOrder(date, destinationCode),
     ])
     const existingRows = existing as RomaneioDraftExistingRow[]
-    const replacementRows = destinationCode === 'EX' && date === todayKey()
+    const regrasDeCliente = segueRegrasDeCliente(lojasCliente, destinationCode, date)
+    const replacementRows = regrasDeCliente && date === todayKey()
       ? await loadOpenReplacementPendings(destId, existingRows.map(row => row.id))
       : []
     const previousItemRows = existingRows.length
@@ -614,13 +643,15 @@ export default function RomaneioPage() {
       if (byOrder.length) bds = byOrder
     }
     bds = filterPendingRomaneioBreads(bds, requestedQtys, previouslySentQtys, replacementPendingQtys)
+    const opcoes = buildRomaneioProductOptions(bds, { ciabattaOnlyKg: regrasDeCliente })
     return {
       destId,
       breads: bds,
-      qtys: replacementPendingQtys,
+      qtys: replacementQuantitiesByOptionKey(opcoes, replacementPendingQtys),
       orderQtys: requestedQtys,
       previouslySentQtys,
       replacementPendingQtys,
+      replacementWithoutOption: replacementsWithoutOption(opcoes, replacementRows as RomaneioReplacementPendingRow[]),
       productionCompositions,
       planWithoutOrder,
       extras: {},
@@ -745,13 +776,13 @@ export default function RomaneioPage() {
     if (!criarDestId) { showToastPS('⚠️ Selecione o destino'); return }
     if (savingRomaneioRef.current) return
     savingRomaneioRef.current = true
-    const isExDestination = normalizeDestination(dests.find(destination => destination.id === criarDestId)?.code) === 'EX'
-    const options = buildRomaneioProductOptions(draft.breads, { ciabattaOnlyKg: isExDestination })
+    const criarDestCode = normalizeDestination(dests.find(destination => destination.id === criarDestId)?.code)
+    const options = buildRomaneioProductOptions(draft.breads, { ciabattaOnlyKg: segueRegrasDeCliente(lojasCliente, criarDestCode, criarDate) })
     const optionByKey = new Map(options.map(option => [option.key, option]))
     const incompatibleDraftItem = items.find(([key]) => !key.startsWith('extra_') && !optionByKey.has(key))
     if (incompatibleDraftItem) {
       savingRomaneioRef.current = false
-      showToastPS('⚠️ Para a EX, informe os produtos por peso em kg antes de fechar o romaneio')
+      showToastPS(`⚠️ Para a ${criarDestCode}, informe os produtos por peso em kg antes de fechar o romaneio`)
       return
     }
     const overweightItem = items.find(([key, quantity]) => {
@@ -999,8 +1030,8 @@ export default function RomaneioPage() {
 
   // ── derived ──────────────────────────────────────────────────────
   const activeDraft = criarDestId ? criarDrafts[criarDestId] : undefined
-  const activeDestinationIsEx = normalizeDestination(dests.find(destination => destination.id === criarDestId)?.code) === 'EX'
-  const activeOptions = activeDraft ? buildRomaneioProductOptions(activeDraft.breads, { ciabattaOnlyKg: activeDestinationIsEx }) : []
+  const activeDestinationIsCliente = segueRegrasDeCliente(lojasCliente, dests.find(destination => destination.id === criarDestId)?.code, criarDate)
+  const activeOptions = activeDraft ? buildRomaneioProductOptions(activeDraft.breads, { ciabattaOnlyKg: activeDestinationIsCliente }) : []
   const catalogCandidates = activeDraft ? filterCatalogBreadsForSearch(breads, activeDraft.breads.map(b => b.id), catalogSearch) : []
   const criarTotalItems = activeDraft ? Object.values(activeDraft.qtys).filter(v=>v>0).length : 0
   const criarTotalQtyLabel = activeDraft ? formatDraftTotal(activeDraft.qtys, activeOptions) : '0 un'
@@ -1232,7 +1263,7 @@ export default function RomaneioPage() {
             </div>
           </div>
         </div>
-        <RomaneioPrint rom={detailRom} items={detailItems} compositions={detailCompositions}/>
+        <RomaneioPrint rom={detailRom} items={detailItems} compositions={detailCompositions} lojasCliente={lojasCliente}/>
         </>
       )}
 
@@ -1426,6 +1457,14 @@ export default function RomaneioPage() {
                       nunca fica vazia (lessons.md 2026-07-20). O outro texto fica de
                       guarda para o dia em que esse atalho mudar — melhor um ramo sem
                       uso que uma mensagem mentindo para quem está separando. */}
+                  {!!activeDraft.replacementWithoutOption?.length && (
+                    <div className="ps-warning" role="alert" style={{marginTop:10}}>
+                      Reposição pendente que não entra neste romaneio: {activeDraft.replacementWithoutOption
+                        .map(item => `${item.productName} (${item.quantity.toLocaleString('pt-BR')})`).join(', ')}.
+                      O produto não está entre os pães ativos do cadastro; peça a quem cuida do cadastro para conferir.
+                    </div>
+                  )}
+
                   {activeEmptyDraftReason && (
                     <div className="ps-empty" style={{marginTop:10}}>
                       {activeEmptyDraftReason === 'sem-pedido' ? (

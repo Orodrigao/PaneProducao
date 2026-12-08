@@ -36,13 +36,15 @@ const ISSUE_MESSAGES: Record<CustomPeriodIssue, string> = {
 
 interface Props {
   defaultPreset?: Preset
+  /** Abre já no período escolhido (AAAA-MM-DD), como num atalho de outra tela. */
+  initialCustom?: { from: string; to: string } | null
   onChange: (range: { from: Date; to: Date }) => void
 }
 
-export default function PeriodFilter({ defaultPreset = '30d', onChange }: Props) {
-  const [preset, setPreset] = useState<Preset>(defaultPreset)
-  const [customFrom, setCustomFrom] = useState(() => toISODate(new Date(Date.now() - 30 * 86400000)))
-  const [customTo, setCustomTo] = useState(() => toISODate(new Date()))
+export default function PeriodFilter({ defaultPreset = '30d', initialCustom = null, onChange }: Props) {
+  const [preset, setPreset] = useState<Preset>(initialCustom ? 'custom' : defaultPreset)
+  const [customFrom, setCustomFrom] = useState(() => initialCustom?.from ?? toISODate(new Date(Date.now() - 30 * 86400000)))
+  const [customTo, setCustomTo] = useState(() => initialCustom?.to ?? toISODate(new Date()))
 
   const customIssue = preset === 'custom' ? readCustomPeriod(customFrom, customTo).issue : null
 

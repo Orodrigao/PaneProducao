@@ -11,6 +11,8 @@ import {
   nextRomaneioTripNumber,
   orderQuantitiesByBreadId,
   pendingReplacementQuantitiesByProductId,
+  replacementQuantitiesByOptionKey,
+  replacementsWithoutOption,
   romaneioCandidateBreadIds,
   romaneioEmptyDraftReason,
   romaneioExcessOverRequestedQty,
@@ -21,6 +23,7 @@ import {
   restoreRomaneioDraft,
   sentQuantitiesByProductId,
 } from './romaneioDraft'
+import type { RomaneioRestorableDraft } from './romaneioDraft'
 
 describe('romaneioDraft', () => {
   it('cria duas opcoes para ciabatta', () => {
@@ -68,6 +71,72 @@ describe('romaneioDraft', () => {
 
     expect(options).toMatchObject([
       { key: 'ciabatta__kg', productId: 'ciabatta', unit: 'kg', allowDecimal: true },
+    ])
+  })
+
+  it('põe a reposição na chave do campo mostrado: Ciabatta da loja cliente em kg', () => {
+    const options = buildRomaneioProductOptions([
+      { id: 'ciabatta', name: 'Ciabatta', unit: 'un' },
+      { id: 'baguete', name: 'Baguete', unit: 'un' },
+    ], { ciabattaOnlyKg: true })
+
+    expect(replacementQuantitiesByOptionKey(options, { ciabatta: 0.8, baguete: 2 }))
+      .toEqual({ ciabatta__kg: 0.8, baguete: 2 })
+    // Cada chave tem campo na tela: nada sobra para travar o fechamento.
+    const keys = new Set(options.map(option => option.key))
+    expect(Object.keys(replacementQuantitiesByOptionKey(options, { ciabatta: 0.8, baguete: 2 })).every(key => keys.has(key))).toBe(true)
+  })
+
+  it('reposição de produto sem campo no rascunho não vira chave solta', () => {
+    const options = buildRomaneioProductOptions([{ id: 'baguete', name: 'Baguete', unit: 'un' }])
+    expect(replacementQuantitiesByOptionKey(options, { inativo: 3, baguete: 0 })).toEqual({})
+  })
+
+  it('com Ciabatta em un e kg, a reposição vai para kg', () => {
+    const options = buildRomaneioProductOptions([{ id: 'ciabatta', name: 'Ciabatta', unit: 'un' }])
+    expect(replacementQuantitiesByOptionKey(options, { ciabatta: 1.2 })).toEqual({ ciabatta__kg: 1.2 })
+  })
+
+  it('lista a reposição que ficou fora do rascunho, com nome e quantidade somada', () => {
+    const options = buildRomaneioProductOptions([{ id: 'ciabatta', name: 'Ciabatta', unit: 'un' }], { ciabattaOnlyKg: true })
+    expect(replacementsWithoutOption(options, [
+      { product_id: 'ciabatta', product_name: 'Ciabatta (kg)', pending_quantity: 0.8 },
+      { product_id: 'inativo', product_name: 'Pão inativo', pending_quantity: '2' },
+      { product_id: 'inativo', product_name: 'Pão inativo', pending_quantity: 1 },
+      { product_id: 'sem-nome', product_name: null, pending_quantity: 4 },
+      { product_id: 'zerado', product_name: 'Zerado', pending_quantity: 0 },
+      { product_id: null, product_name: 'Sem produto', pending_quantity: 5 },
+    ])).toEqual([
+      { productId: 'inativo', productName: 'Pão inativo', quantity: 3 },
+      { productId: 'sem-nome', productName: 'sem-nome', quantity: 4 },
+    ])
+  })
+
+  it('rascunho recuperado com o pão da reposição tira esse pão do aviso: ele vai no romaneio', () => {
+    const salvo: RomaneioRestorableDraft = {
+      breads: [{ id: 'baguete' }, { id: 'inativo' }],
+      qtys: { baguete: 1, inativo: 2 },
+      extras: {},
+      obs: '',
+      extraInput: '',
+    }
+    const atual: RomaneioRestorableDraft = {
+      breads: [{ id: 'baguete' }],
+      qtys: {},
+      extras: {},
+      obs: '',
+      extraInput: '',
+      replacementWithoutOption: [
+        { productId: 'inativo', productName: 'Pão inativo', quantity: 2 },
+        { productId: 'outro', productName: 'Outro inativo', quantity: 1 },
+      ],
+    }
+
+    const recuperado = restoreRomaneioDraft(salvo, atual)
+    expect(recuperado.breads.map(bread => bread.id)).toEqual(['baguete', 'inativo'])
+    expect(recuperado.qtys).toEqual({ baguete: 1, inativo: 2 })
+    expect(recuperado.replacementWithoutOption).toEqual([
+      { productId: 'outro', productName: 'Outro inativo', quantity: 1 },
     ])
   })
 

@@ -642,6 +642,14 @@ disputavam um único banco de teste compartilhado.
   Brioche tem duas linhas "un" na Tabela Buck (Hambúrguer e Forma), e a conta
   não separa opção de venda; a troca de preço do Brioche fica recusada até uma
   delas sair da tabela;
+- cobrança por loja cliente (seções "Loja cliente" de
+  [CONTAS_A_RECEBER.md](CONTAS_A_RECEBER.md)): o cadastro `lojas_cliente` põe
+  EX e JA na mesma Tabela BUCK e na mesma cobrança semanal. A EX segue como
+  sempre; **a JA está desligada em produção**, sem cliente, data nem
+  destinatário, e ligá-la é a fase 5. Desde a fase 2, o Fechamento de
+  `/relatorios/romaneios` é por loja (a EX continua na função de sempre), e o
+  Romaneio aplica Ciabatta em kg, reposição e destinatário do cadastro para a
+  EX e para loja cliente ligada, a partir do dia da venda;
 - catálogo unificado com `products.kind`;
 - componentes de ficha técnica, rendimentos e cálculo de CMV;
 - auditoria de cobertura/qualidade do CMV;
