@@ -1065,10 +1065,19 @@ begin
 
   v_starts_on := v_loja.starts_on;
 
+  -- O vinculo e uma correcao antes de cobrar: dias antes do inicio da
+  -- cobranca semanal nunca sao cobrados pelo sistema, em loja nenhuma. A EX
+  -- guarda a frase de sempre; nas outras a semana nao passou pelo livro-caixa.
   if v_item.record_date < v_starts_on then
     raise exception using errcode = '22023',
-      message = 'Semanas anteriores a ' || to_char(v_starts_on, 'DD/MM/YYYY')
-        || ' já foram lançadas no livro-caixa e não entram aqui.';
+      message = case
+        when lower(v_item.destination_code) = 'ex' then
+          'Semanas anteriores a ' || to_char(v_starts_on, 'DD/MM/YYYY')
+            || ' já foram lançadas no livro-caixa e não entram aqui.'
+        else
+          'A cobrança semanal desta loja começa em ' || to_char(v_starts_on, 'DD/MM/YYYY')
+            || '. Romaneios de antes disso não são cobrados aqui e não recebem vínculo.'
+      end;
   end if;
 
   if exists (
@@ -1122,10 +1131,18 @@ begin
     raise exception using errcode = '22023', message = 'Produto cadastrado ativo nao encontrado.';
   end if;
 
-  v_expected_unit := case
-    when lower(v_item.product_name) ~ '\(\s*kg\s*\)' then 'kg'
-    else 'un'
-  end;
+  -- A quantidade do avulso esta na unidade que a conta deduz do nome dele. O
+  -- produto escolhido precisa ser cobrado na mesma unidade pelo nome do
+  -- cadastro: o vinculo troca o nome sem converter a quantidade, e 3 kg
+  -- virariam 3 unidades sem aviso na conta.
+  v_expected_unit := private.romaneio_unidade_cobranca(v_item.product_name);
+
+  if private.romaneio_unidade_cobranca(v_new_name) <> v_expected_unit then
+    raise exception using errcode = '22023',
+      message = 'O lançamento está em ' || v_expected_unit || ' e “' || v_new_name || '” é cobrado em '
+        || private.romaneio_unidade_cobranca(v_new_name)
+        || ' pelo nome do cadastro. Escolha um produto na mesma unidade.';
+  end if;
 
   select count(*)::integer, max(price_item.unit_price)
     into v_price_count, v_new_price

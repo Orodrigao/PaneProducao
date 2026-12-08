@@ -1010,8 +1010,11 @@ em produção ao fluxo da Buck, que exige prova de regressão.
 
 Fechamento e Romaneio por loja cliente (migration
 `*_fechamento_romaneio_loja_cliente`). Mesma autorização da fase 1: até
-produção, **com a JA desligada**. Com a JA desligada nada muda para ninguém e a
-EX fica idêntica.
+produção, **com a JA desligada**. Com a JA desligada, o Fechamento da EX (conta,
+quem lê e quem vê o cobrado) fica idêntico. Na EX mudam só três correções do
+Romaneio e do vínculo, descritas nas decisões 5 e 8: a reposição da Ciabatta vai
+para a opção em kg (antes travava o salvar), o aviso da reposição de pão fora da
+lista de ativos e a trava de unidade do vínculo de avulso.
 
 Decisões desta fase:
 
@@ -1038,9 +1041,10 @@ Decisões desta fase:
    todas as lojas lê o da EX hoje e passa a ler o da JA quando ela for ligada.
    Rever na fase 5, junto com a leitura dos preços: a Tabela BUCK só se abre
    para admin, financeiro ou quem tem Relatórios e ver Romaneio da EX. Quem
-   lê só o Fechamento da JA vê o aviso de tabela não liberada, sem valores e
-   sem a lista de produtos para vincular avulso. Nenhum perfil de produção
-   está nesse caso hoje.
+   lê só o Fechamento da JA vê o aviso de tabela não liberada: não vê os
+   preços da tabela nem a lista de produtos para vincular avulso, mas continua
+   vendo a conta do Fechamento (preço do dia e total de cada linha). Nenhum
+   perfil de produção está nesse caso hoje.
 5. Romaneio: Ciabatta só em kg, reposição do que não foi aceito (criada na
    conferência e baixada na saída seguinte do mesmo dia) e destinatário
    impresso valem para a EX, pelo código como sempre, e para loja cliente
@@ -1059,9 +1063,17 @@ Decisões desta fase:
    apaga, antes de tudo, cobrança JA de rodada interrompida.
 8. Vincular avulso ao produto cadastrado (`correct_romaneio_extra_item`) vale
    para loja cliente ligada no dia do romaneio, com a origem da cobrança da
-   loja, a Tabela BUCK e as mesmas travas da semana. A EX segue igual. No
-   Fechamento, a EX abre primeiro. Se a lista de lojas falhar, o Atualizar tenta
-   de novo.
+   loja, a Tabela BUCK e as mesmas travas da semana. Como na EX, o vínculo só
+   vale a partir do início da cobrança semanal da loja (`starts_on`): se a data
+   da venda vier antes, os dias entre as duas aparecem no Fechamento, mas o
+   sistema não os cobra e o avulso deles não recebe vínculo (a mensagem diz
+   isso). Decidir na fase 5 se a JA terá esse intervalo. Para EX e JA, o
+   produto escolhido precisa ser cobrado na mesma unidade que o avulso (kg ou
+   un, pela regra do nome que a conta usa): o vínculo troca o nome sem converter
+   a quantidade. O vínculo não cria reposição: o avulso conferido com falta
+   fica sem reposição automática mesmo se for vinculado no mesmo dia, antes da
+   próxima viagem (como na EX desde a PR 557). No Fechamento, a EX abre
+   primeiro. Se a lista de lojas falhar, o Atualizar tenta de novo.
 
 Fora desta fase: pedido do comprador (fase 3); caixa, sobras, alarmes e CMV
 (fase 4); ligar a JA, com cliente, data, razão social e CNPJ reais e a
@@ -1079,6 +1091,10 @@ falha da lista de lojas e Ciabatta em kg no Romaneio da JA). O destinatário
 impresso no Romaneio fica no Vitest das regras (`lojaClienteNoDia` e
 `destinatarioDoCadastro`), sem roteiro de navegador.
 
-Recuperação: migration nova restaurando as definições anteriores. Com a JA
-desligada, o efeito em produção se limita ao Fechamento EX e à reposição da EX,
-cobertos pelos testes antigos.
+Recuperação: reverter a PR do site e, se o banco também precisar voltar,
+migration nova restaurando as definições anteriores. Só a migration não basta:
+a tela nova do Fechamento lê `list_lojas_cliente_romaneio` antes de abrir a EX
+e, se ela falhar por outro motivo que não a falta da função, a EX não abre (o
+Atualizar repete a leitura). Com a JA desligada, o efeito em produção se limita
+ao Fechamento EX, à reposição da EX e ao vínculo de avulso da EX, cobertos
+pelos testes antigos.

@@ -23,6 +23,7 @@ import {
   restoreRomaneioDraft,
   sentQuantitiesByProductId,
 } from './romaneioDraft'
+import type { RomaneioRestorableDraft } from './romaneioDraft'
 
 describe('romaneioDraft', () => {
   it('cria duas opcoes para ciabatta', () => {
@@ -106,8 +107,36 @@ describe('romaneioDraft', () => {
       { product_id: 'zerado', product_name: 'Zerado', pending_quantity: 0 },
       { product_id: null, product_name: 'Sem produto', pending_quantity: 5 },
     ])).toEqual([
-      { productName: 'Pão inativo', quantity: 3 },
-      { productName: 'sem-nome', quantity: 4 },
+      { productId: 'inativo', productName: 'Pão inativo', quantity: 3 },
+      { productId: 'sem-nome', productName: 'sem-nome', quantity: 4 },
+    ])
+  })
+
+  it('rascunho recuperado com o pão da reposição tira esse pão do aviso: ele vai no romaneio', () => {
+    const salvo: RomaneioRestorableDraft = {
+      breads: [{ id: 'baguete' }, { id: 'inativo' }],
+      qtys: { baguete: 1, inativo: 2 },
+      extras: {},
+      obs: '',
+      extraInput: '',
+    }
+    const atual: RomaneioRestorableDraft = {
+      breads: [{ id: 'baguete' }],
+      qtys: {},
+      extras: {},
+      obs: '',
+      extraInput: '',
+      replacementWithoutOption: [
+        { productId: 'inativo', productName: 'Pão inativo', quantity: 2 },
+        { productId: 'outro', productName: 'Outro inativo', quantity: 1 },
+      ],
+    }
+
+    const recuperado = restoreRomaneioDraft(salvo, atual)
+    expect(recuperado.breads.map(bread => bread.id)).toEqual(['baguete', 'inativo'])
+    expect(recuperado.qtys).toEqual({ baguete: 1, inativo: 2 })
+    expect(recuperado.replacementWithoutOption).toEqual([
+      { productId: 'outro', productName: 'Outro inativo', quantity: 1 },
     ])
   })
 

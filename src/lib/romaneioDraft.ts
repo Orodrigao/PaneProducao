@@ -39,6 +39,7 @@ export interface RomaneioReplacementPendingRow {
 }
 
 export interface ReposicaoSemOpcao {
+  productId: string
   productName: string
   quantity: number
 }
@@ -244,20 +245,28 @@ export interface RomaneioRestorableDraft {
   extras: Record<string, string>
   obs: string
   extraInput: string
+  replacementWithoutOption?: ReposicaoSemOpcao[]
 }
 
 // Rascunho salvo no aparelho guarda só o que a pessoa digitou; pedido,
 // composição, viagens e pendências vêm do banco de novo, senão o rascunho
 // recuperado segue um pedido que já mudou. Pão que só estava no rascunho
-// (adicionado pela busca ou já todo enviado) continua na lista.
+// (adicionado pela busca ou já todo enviado) continua na lista, e por isso sai
+// do aviso de reposição que não entra: ele está na tela e vai no romaneio.
 export function restoreRomaneioDraft<D extends RomaneioRestorableDraft>(saved: D, fresh: D): D {
   const freshIds = new Set(fresh.breads.map(bread => bread.id))
-  return Object.assign({}, fresh, {
-    breads: [...fresh.breads, ...saved.breads.filter(bread => !freshIds.has(bread.id))],
+  const breads = [...fresh.breads, ...saved.breads.filter(bread => !freshIds.has(bread.id))]
+  const restored = Object.assign({}, fresh, {
+    breads,
     qtys: saved.qtys,
     extras: saved.extras,
     obs: saved.obs,
     extraInput: saved.extraInput,
+  })
+  if (!fresh.replacementWithoutOption) return restored
+  const visibleIds = new Set(breads.map(bread => bread.id))
+  return Object.assign(restored, {
+    replacementWithoutOption: fresh.replacementWithoutOption.filter(item => !visibleIds.has(item.productId)),
   })
 }
 
@@ -336,7 +345,7 @@ export function replacementsWithoutOption(
     if (!Number.isFinite(quantity) || quantity <= 0) continue
     const current = byProduct.get(row.product_id)
     if (current) current.quantity += quantity
-    else byProduct.set(row.product_id, { productName: row.product_name?.trim() || row.product_id, quantity })
+    else byProduct.set(row.product_id, { productId: row.product_id, productName: row.product_name?.trim() || row.product_id, quantity })
   }
   return [...byProduct.values()]
 }

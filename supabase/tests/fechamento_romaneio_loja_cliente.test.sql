@@ -10,6 +10,10 @@
 --   * lista operacional do Romaneio: so lojas ligadas, sem cliente nem valor;
 --   * reposicao do que nao foi aceito: JA ligada no dia gera e baixa; antes da
 --     venda e com a JA desligada, nada;
+--   * vinculo de avulso: so JA ligada no dia, desde o inicio da cobranca, na
+--     mesma unidade do avulso e antes de cobrar a semana;
+--   * semana cobrada: o financeiro recebe a cobranca e os dias dela saem do a
+--     cobrar; quem so le o relatorio nao recebe a cobranca e ve a conta;
 --   * portas fechadas para anon e funcoes internas fechadas para o site.
 --
 -- Datas fixas de 02/11 a 08/11/2026. O seed tambem manda pao para a JA em
@@ -163,8 +167,10 @@ select is(
     where linha->>'product_id' = 'teste-f2-pao'),
   10.00::numeric, 'Fechamento JA cobra 5 aceitos a 2 reais e ignora o dia antes da venda');
 select is(
-  jsonb_array_length(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar'),
-  1, 'uma linha so: o pao da quinta');
+  (select count(*)::int
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
+  1, 'uma linha so do pao deste teste: o da quinta');
 select is(
   public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->>'cliente_desde',
   '2026-11-04', 'o Fechamento informa desde quando a loja e cliente');
@@ -351,6 +357,56 @@ select is((select count(*)::int from public.romaneio_item_corrections
               and reason like '%Status do romaneio: enviado.'),
   1, 'o vinculo da JA deixa trilha');
 
+-- Venda antes do inicio da cobranca: a terca 03/11 passa a ser dia de cliente,
+-- mas a cobranca semanal comeca na quarta e o sistema nao cobra a terca.
+update public.lojas_cliente set cliente_desde = date '2026-11-03' where id = 'ja';
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000005', true);
+select throws_ok($$select public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000028', 'bread', 'teste-f2-pao')$$,
+  '22023', 'A cobrança semanal desta loja começa em 04/11/2026. Romaneios de antes disso não são cobrados aqui e não recebem vínculo.',
+  'dia de cliente antes do inicio da cobranca: sem vinculo, com a mensagem da loja');
+reset role;
+update public.lojas_cliente set cliente_desde = null where id = 'ja';
+
+-- Unidade: avulso em kg so vincula a produto cobrado em kg pelo nome. O pao
+-- "granel" tem preco Buck em kg, mas o nome dele faz a conta ler unidade.
+insert into public.breads (id, name, days, active, unit, is_special, is_shelf)
+values ('teste-f2-granel', '[TESTE] Pao F2 granel', '{0,1,2,3,4,5,6}', true, 'kg', false, false),
+       ('teste-f2-peso', '[TESTE] Pao F2 (kg)', '{0,1,2,3,4,5,6}', true, 'kg', false, false);
+insert into public.price_tier_items (id, tier_id, product_id, product_source, product_name, unit_price, pricing_unit, pack_size, active)
+values ('98430000-0000-4000-8000-00000000000a', private.buck_tier_id(), 'teste-f2-granel',
+        'bread', '[TESTE] Pao F2 granel', 20, 'kg', 1, true),
+       ('98430000-0000-4000-8000-00000000000b', private.buck_tier_id(), 'teste-f2-peso',
+        'bread', '[TESTE] Pao F2 (kg)', 20, 'kg', 1, true);
+insert into public.romaneio_items (id, romaneio_id, product_id, product_source, product_name, qty_sent)
+values ('98430000-0000-4000-8000-000000000041', '98430000-0000-4000-8000-000000000017',
+        'avulso-f2-kg-1', 'extra', '[TESTE] Pao avulso F2 (kg)', 1.5),
+       ('98430000-0000-4000-8000-000000000042', '98430000-0000-4000-8000-000000000017',
+        'avulso-f2-kg-2', 'extra', '[TESTE] Pao avulso F2 (kg)', 1.5),
+       ('98430000-0000-4000-8000-000000000043', '98430000-0000-4000-8000-000000000017',
+        'avulso-f2-kg-3', 'extra', '[TESTE] Mini croissant avulso F2', 1.2);
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000005', true);
+select throws_ok($$select public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000041', 'bread', 'teste-f2-granel')$$,
+  '22023', 'O lançamento está em kg e “[TESTE] Pao F2 granel” é cobrado em un pelo nome do cadastro. Escolha um produto na mesma unidade.',
+  'avulso em kg nao vira unidade pelo nome do produto');
+select throws_ok($$select public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000027', 'bread', 'teste-f2-peso')$$,
+  '22023', 'Somente itens avulsos podem ser vinculados.', 'item ja vinculado nao revincula');
+select is(public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000042', 'bread', 'teste-f2-peso') ->> 'pricing_unit',
+  'kg', 'avulso em kg vincula a produto cobrado em kg');
+-- Mini croissant sem "(kg)" no nome e kg na conta: o vinculo segue a conta.
+select is(public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000043', 'bread', 'teste-f2-peso') ->> 'pricing_unit',
+  'kg', 'avulso kg pela regra do nome (mini croissant) vincula em kg');
+select throws_ok($$select public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000041', 'bread', 'teste-f2-pao')$$,
+  '22023', 'O lançamento está em kg e “[TESTE] Pao Fase 2” é cobrado em un pelo nome do cadastro. Escolha um produto na mesma unidade.',
+  'avulso em kg nao vincula a pao vendido por unidade');
+reset role;
+select is((select product_id || ':' || unit_price || ':' || qty_sent
+             from public.romaneio_items where id = '98430000-0000-4000-8000-000000000042'),
+  'teste-f2-peso:20:1.5', 'a quantidade fica em kg, com o preco em kg');
+select is((select product_source from public.romaneio_items where id = '98430000-0000-4000-8000-000000000041'),
+  'extra', 'a recusa da unidade nao muda o item');
+
 -- Semana cobrada da JA (a primeira, parcial, de quarta a domingo).
 insert into public.receivables
   (id, request_id, customer_id, origin, finance_category_id, description,
@@ -365,6 +421,33 @@ select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000005
 select throws_ok($$select public.correct_romaneio_extra_item('98430000-0000-4000-8000-000000000029', 'bread', 'teste-f2-pao')$$,
   '22023', 'A semana deste romaneio já foi cobrada. O vínculo só vale antes de cobrar a semana.',
   'semana da JA ja cobrada: sem vinculo');
+
+-- Com a semana cobrada: o financeiro recebe a cobranca e os dias dela saem do
+-- a cobrar; quem so le o relatorio nao recebe cobranca nenhuma e continua
+-- vendo a conta pelo preco do dia (quinta: 5 + 6 aceitos, 2 da viagem 73 e 3
+-- do avulso vinculado; sexta: 3 aceitos; 19 paes a 2 reais).
+select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000001', true);
+select ok(
+  public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'cobrancas'
+    @> '[{"receivable_id": "98430000-0000-4000-8000-000000000031"}]'::jsonb,
+  'financeiro recebe a semana cobrada da JA');
+select is(
+  (select count(*)::int
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+    where linha->>'product_id' like 'teste-f2-%' or linha->>'product_id' like 'avulso-f2-%'),
+  0, 'e os dias cobrados saem do a cobrar do financeiro');
+select set_config('request.jwt.claim.sub', '98430000-0000-4000-8000-000000000004', true);
+select is(
+  public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'cobrancas',
+  '[]'::jsonb, 'quem so le o relatorio nao recebe a cobranca');
+select is(
+  public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'fora_do_periodo',
+  '[]'::jsonb, 'nem o periodo de cobranca de fora');
+select is(
+  (select sum((linha->>'total')::numeric)
+     from jsonb_array_elements(public.list_loja_cliente_fechamento('ja', '2026-11-02', '2026-11-08')->'a_cobrar') linha
+    where linha->>'product_source' = 'bread' and linha->>'product_id' = 'teste-f2-pao'),
+  38.00::numeric, 'e ve a conta da semana pelo preco do dia');
 reset role;
 
 -- 5. O PostgREST chama funcao de leitura em transacao so de leitura -----------
