@@ -448,8 +448,14 @@ presença, tamanho e SHA-256 do XML. Na comparação com a geração anterior:
 
 - **nova**: a nota ainda não estava naquela geração;
 - **XML acrescentado**: antes estava sem arquivo e agora o XML chegou;
-- **situação mudou**: a situação fiscal, versão conhecida ou integridade do
-  arquivo mudou. Uma nota pode ter XML acrescentado e situação alterada juntas;
+- **situação mudou**: a situação fiscal mudou (por exemplo, cancelada depois).
+  A versão da Focus fica no histórico, mas muda a cada evento da nota (ciência,
+  XML liberado) e por isso não marca mudança sozinha;
+- **XML retirado**: a geração anterior levou o XML e esta não leva (por exemplo,
+  a nota passou a constar como denegada);
+- **XML diferente**: o arquivo guardado não confere com o da geração anterior
+  (não deve acontecer, porque o XML guardado não pode ser trocado). Uma nota pode
+  ter mais de uma marca, separadas por ponto e vírgula;
 - campo vazio: a nota continua igual.
 
 O resumo também avisa quando um mês anterior já gerado mudou. Gere o pacote

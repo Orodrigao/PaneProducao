@@ -518,10 +518,12 @@ with unificadas as (
   select i.nfe_key as chave, i.recipient_cnpj as cnpj, i.emitter_name as emitente,
     i.emitter_cnpj as emitente_cnpj, i.nfe_number as numero, i.nfe_series as serie,
     i.issued_at as emissao, i.total_value as valor,
-    coalesce(r.situacao, case when i.xml_content is not null then 'autorizada' else 'desconhecida' end) as situacao,
+    coalesce(r.situacao, case when i.document_state = 'xml_completo' then 'autorizada' else 'desconhecida' end) as situacao,
     i.payment_kind as pagamento,
-    case when r.situacao = 'denegada' then null else i.xml_content end as xml,
+    -- Só documento completo e conferido vai no pacote; ilegível fica só na lista.
+    case when r.situacao = 'denegada' or i.document_state <> 'xml_completo' then null else i.xml_content end as xml,
     case when r.situacao = 'denegada' then 'Nota denegada: sem XML autorizado.'
+      when i.document_state = 'ilegivel' then 'Documento ilegível.'
       when i.xml_content is null then coalesce(nullif(r.xml_mensagem, ''), nullif(r.ciencia_mensagem, ''),
         case when r.situacao = 'cancelada' then 'Nota cancelada sem XML guardado.'
           when i.document_state = 'ilegivel' then 'Documento ilegível.' else 'XML ainda não disponível no ERP.' end) end as motivo,
@@ -558,15 +560,16 @@ end;
 $$;
 
 -- Uma única definição da comparação atende resumo, avisos e geração.
+-- A versão da Focus muda a cada evento da nota (ciência, XML liberado), sem mudar
+-- a situação fiscal: ela fica no histórico, mas não marca mudança para a contadora.
 create function private.nfe_pacote_mudanca(p_existe boolean, p_tinha_xml boolean, p_tem_xml boolean,
-  p_situacao_anterior text, p_situacao text, p_versao_anterior bigint, p_versao bigint,
-  p_hash_anterior text, p_hash text) returns text
+  p_situacao_anterior text, p_situacao text, p_hash_anterior text, p_hash text) returns text
 language sql immutable security definer set search_path = '' as $$
   select case when not p_existe then 'nova'
     else concat_ws('; ', case when not p_tinha_xml and p_tem_xml then 'XML acrescentado' end,
-      case when p_situacao_anterior is distinct from p_situacao
-        or p_versao_anterior is distinct from p_versao
-        or (p_tinha_xml and p_hash_anterior is distinct from p_hash) then 'situação mudou' end) end;
+      case when p_situacao_anterior is distinct from p_situacao then 'situação mudou' end,
+      case when p_tinha_xml and not p_tem_xml then 'XML retirado' end,
+      case when p_tinha_xml and p_tem_xml and p_hash_anterior is distinct from p_hash then 'XML diferente' end) end;
 $$;
 
 create function private.nfe_pacote_mudaram(p_cnpj text, p_mes date, p_geracao uuid) returns integer
@@ -575,7 +578,7 @@ language sql stable security definer set search_path = '' as $$
     select n.chave from private.nfe_pacote_notas n
     left join private.nfe_pacote_itens i on i.geracao_id = p_geracao and i.chave = n.chave
     where n.cnpj = p_cnpj and n.mes = p_mes and private.nfe_pacote_mudanca(i.chave is not null,
-      i.tem_xml, n.tem_xml, i.situacao, n.situacao, i.versao, n.versao, i.sha256, n.sha256) <> ''
+      i.tem_xml, n.tem_xml, i.situacao, n.situacao, i.sha256, n.sha256) <> ''
     union all
     select i.chave from private.nfe_pacote_itens i where i.geracao_id = p_geracao
       and not exists (select 1 from private.nfe_pacote_notas n where n.cnpj = p_cnpj and n.mes = p_mes and n.chave = i.chave)
@@ -629,8 +632,10 @@ declare sigla text; anterior uuid; numero integer; geracao uuid; corte timestamp
 begin
   perform private.nfe_pacote_validar_mes(p_mes);
   -- Trava a empresa, inclusive quando ainda não há geração. Serializa o número.
+  -- "no key update" não segura o robô nem o envio à mão: a chave estrangeira da
+  -- caixa pede "key share", que convive com esta trava.
   select coalesce(nullif(c.short_name, ''), c.cnpj) into sigla from private.nfe_group_companies c
-    where c.cnpj = p_cnpj for update;
+    where c.cnpj = p_cnpj for no key update;
   if not found then raise exception 'Empresa fora do grupo. Confira o CNPJ.'; end if;
   if p_max_notas is null or p_max_notas < 1 or p_max_notas > 500 or p_max_bytes is null or p_max_bytes < 1 or p_max_bytes > 20971520 then
     raise exception 'Limites inválidos para o pacote.';
@@ -648,7 +653,7 @@ begin
   -- Materializa uma vez: o conteúdo devolvido e o histórico usam os mesmos bytes.
   select coalesce(jsonb_agg((to_jsonb(n) - 'mes' - 'cnpj') || jsonb_build_object('mudanca',
       private.nfe_pacote_mudanca(i.chave is not null, i.tem_xml, n.tem_xml, i.situacao, n.situacao,
-        i.versao, n.versao, i.sha256, n.sha256)) order by n.chave), '[]'::jsonb),
+        i.sha256, n.sha256)) order by n.chave), '[]'::jsonb),
     count(*)::integer, count(*) filter (where n.tem_xml)::integer, coalesce(sum(n.tamanho), 0)
     into notas, total, com_xml, tamanho
   from private.nfe_pacote_notas n left join private.nfe_pacote_itens i on i.geracao_id = anterior and i.chave = n.chave

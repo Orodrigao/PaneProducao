@@ -10,7 +10,19 @@ export function crc32(bytes: Uint8Array): number {
   for (const byte of bytes) crc = (crc >>> 8) ^ tabelaCrc[(crc ^ byte) & 255]
   return (crc ^ MAX32) >>> 0
 }
-export function zipSemCompressao(arquivos: readonly ZipArquivo[], data = new Date()): Uint8Array<ArrayBuffer> {
+// O ZIP clássico guarda a hora local do relógio, sem fuso. Quem abre o arquivo
+// no Brasil precisa ver a hora de Brasília, não a de UTC.
+function relogioDos(data: Date, fusoHorario: string): { dia: number; hora: number } {
+  const partes = new Intl.DateTimeFormat('en-CA', { timeZone: fusoHorario, year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(data)
+  const parte = (tipo: Intl.DateTimeFormatPartTypes) => Number(partes.find(p => p.type === tipo)?.value)
+  let [ano, mes, dia, hora, minuto, segundo] = [parte('year'), parte('month'), parte('day'), parte('hour'), parte('minute'), parte('second')]
+  if (ano < 1980) [ano, mes, dia, hora, minuto, segundo] = [1980, 1, 1, 0, 0, 0]
+  if (ano > 2107) [ano, mes, dia, hora, minuto, segundo] = [2107, 12, 31, 23, 59, 58]
+  return { dia: ((ano - 1980) << 9) | (mes << 5) | dia, hora: (hora << 11) | (minuto << 5) | Math.floor(segundo / 2) }
+}
+export function zipSemCompressao(arquivos: readonly ZipArquivo[], data = new Date(),
+  fusoHorario = 'America/Sao_Paulo'): Uint8Array<ArrayBuffer> {
   if (arquivos.length > 65535) throw new Error('O pacote excede 65.535 arquivos. ZIP64 não é suportado.')
   if (!Number.isFinite(data.getTime())) throw new Error('Data inválida para o pacote.')
   const nomes = new Set<string>()
@@ -29,9 +41,7 @@ export function zipSemCompressao(arquivos: readonly ZipArquivo[], data = new Dat
   if (locais + central + 22 > MAX32) throw new Error('O pacote excede 4 GB. ZIP64 não é suportado.')
   const bytes = new Uint8Array(locais + central + 22)
   const view = new DataView(bytes.buffer)
-  const dataDos = new Date(Math.max(Date.UTC(1980, 0, 1), Math.min(Date.UTC(2107, 11, 31, 23, 59, 58), data.getTime())))
-  const dia = ((dataDos.getUTCFullYear() - 1980) << 9) | ((dataDos.getUTCMonth() + 1) << 5) | dataDos.getUTCDate()
-  const hora = (dataDos.getUTCHours() << 11) | (dataDos.getUTCMinutes() << 5) | Math.floor(dataDos.getUTCSeconds() / 2)
+  const { dia, hora } = relogioDos(data, fusoHorario)
   const u16 = (offset: number, value: number) => view.setUint16(offset, value, true)
   const u32 = (offset: number, value: number) => view.setUint32(offset, value, true)
   let offset = 0

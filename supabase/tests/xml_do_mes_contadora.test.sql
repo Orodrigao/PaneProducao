@@ -147,7 +147,7 @@ do $$ declare original text; mutante text; begin
   execute mutante;
 end; $$;
 select isnt(private.nfe_pacote_reabrir_sem_pagamento(),2,'dente: remover o filtro de nota completa quebra a contagem dos dois alvos');
-select ok((select xml_estado <> a.xml_estado from private.nfe_robo_notas r join antes_correcao a using(chave)
+select ok((select r.xml_estado <> a.xml_estado from private.nfe_robo_notas r join antes_correcao a using(chave)
   where r.chave=(select chave from fixture where n=23)), 'dente: mutante altera a nota incompleta que deveria preservar');
 -- Repõe apenas as linhas e os campos da própria simulação, sem tocar no seed.
 update private.nfe_robo_notas r set xml_estado=a.xml_estado,xml_motivo=a.xml_motivo,xml_mensagem=a.xml_mensagem,
@@ -209,6 +209,21 @@ select is((select n->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'no
   '','nota igual fica sem marca');
 select ok((select (e->>'mudaram')::integer=0 and jsonb_array_length(e->'geracoes')=2
   from jsonb_array_elements(public.nfe_pacote_mes_resumo('2001-11-01')->'empresas') e where e->>'sigla'='RGF'),'resumo atualizado, com duas gerações');
+-- A versão da Focus muda a cada evento da nota sem mudar a situação fiscal: não marca nada.
+reset role;
+update private.nfe_robo_notas set versao=versao+7 where chave=(select chave from fixture where n=2);
+set local role authenticated;
+select ok((select (e->>'mudaram')::integer=0
+  from jsonb_array_elements(public.nfe_pacote_mes_resumo('2001-11-01')->'empresas') e where e->>'sigla'='RGF'),
+  'versão nova da Focus sem mudança fiscal não marca a nota para a contadora');
+reset role;
+select is(private.nfe_pacote_mudanca(false,null,true,null,'autorizada',null,'a'),'nova','marca: chave nova');
+select is(private.nfe_pacote_mudanca(true,false,true,'autorizada','autorizada',null,'a'),'XML acrescentado','marca: XML chegou');
+select is(private.nfe_pacote_mudanca(true,true,true,'autorizada','cancelada','a','a'),'situação mudou','marca: situação fiscal');
+select is(private.nfe_pacote_mudanca(true,true,false,'autorizada','autorizada','a',null),'XML retirado','marca: XML deixou de ir no pacote');
+select is(private.nfe_pacote_mudanca(true,true,true,'autorizada','autorizada','a','b'),'XML diferente','marca: arquivo diferente');
+select is(private.nfe_pacote_mudanca(true,true,true,'autorizada','autorizada','a','a'),'','marca: nota igual');
+set local role authenticated;
 insert into pacotes values(3,public.nfe_pacote_mes_gerar('58286372000106','2001-11-01'));
 select is((select jsonb_array_length(valor->'notas') from pacotes where n=3),1,'pacote SF só tem a própria nota');
 select throws_ok($q$select public.nfe_pacote_mes_gerar('95000000000270','2001-11-01')$q$,'P0001','Empresa fora do grupo. Confira o CNPJ.','CNPJ fora do grupo é recusado');

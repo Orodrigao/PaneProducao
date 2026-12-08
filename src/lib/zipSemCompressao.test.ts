@@ -59,6 +59,16 @@ it('diretórios, UTF-8, pasta de canceladas, CRC externo e bytes preservados', (
   expect(lidos.map(a => a.bytes)).toEqual(arquivos.map(a => a.bytes))
   expect(lidos.map(a => a.crc)).toEqual([0xe12090c2, 0x0397a28d, 0xc13dfe87])
 })
+it('data e hora DOS no relógio de Brasília, não em UTC', () => {
+  const zip = zipSemCompressao([{ nome: 'n', bytes: new Uint8Array() }], new Date('2026-12-01T02:30:00Z'))
+  const v = new DataView(zip.buffer)
+  // 30/11/2026 23:30:00 em Brasília: dia (46<<9)|(11<<5)|30 e hora (23<<11)|(30<<5).
+  expect([v.getUint16(10, true), v.getUint16(12, true)]).toEqual([48064, 23934])
+  const utc = new DataView(zipSemCompressao([{ nome: 'n', bytes: new Uint8Array() }], new Date('2026-12-01T02:30:00Z'), 'UTC').buffer)
+  expect([utc.getUint16(10, true), utc.getUint16(12, true)]).toEqual([5056, 23937])
+  const antigo = new DataView(zipSemCompressao([{ nome: 'n', bytes: new Uint8Array() }], new Date('1970-01-01Z')).buffer)
+  expect([antigo.getUint16(10, true), antigo.getUint16(12, true)]).toEqual([0, 33])
+})
 it('ZIP vazio válido; data DOS limitada; recusa limites e caminhos perigosos', () => {
   expect(lerZip(zipSemCompressao([]))).toEqual([])
   expect(lerZip(zipSemCompressao([{ nome: 'n', bytes: new Uint8Array() }], new Date('1970-01-01Z')))).toHaveLength(1)
