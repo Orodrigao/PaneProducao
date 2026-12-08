@@ -181,14 +181,14 @@ select is((select aviso from private.nfe_pacote_notas where chave=(select chave 
 set local role authenticated;
 create temp table pacotes(n integer, valor jsonb);
 insert into pacotes values(1,public.nfe_pacote_mes_gerar('55800425000177','2001-11-01'));
-select ok((select bool_and(n->>'mudanca'='nova') from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=1),'primeira geração marca todas como nova');
-select ok(not exists (select 1 from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=1 and n->>'chave'=(select chave from fixture where n=8)), 'RGF não inclui nota da SF');
-select is((select count(*)::integer from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=1 and n->>'chave'=(select chave from fixture where n=3)),1,'caixa e robô não repetem chave');
-select ok((select (n->>'xml') is null and n->>'situacao'='denegada' and n->>'motivo'='Nota denegada: sem XML autorizado.'
-  from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=1 and n->>'chave'=(select chave from fixture where n=7)), 'denegada só na lista');
-select ok((select (n->>'xml') is not null and n->>'pagamento'='sem_pagamento'
-  from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=1 and n->>'chave'=(select chave from fixture where n=1)), 'sem pagamento vai no pacote com XML');
-select is((select count(*)::integer from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=1 and n->>'chave'=(select chave from fixture where n=11)),0,'sem data fica fora do pacote');
+select ok((select bool_and(nj->>'mudanca'='nova') from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=1),'primeira geração marca todas como nova');
+select ok(not exists (select 1 from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=1 and nj->>'chave'=(select chave from fixture where n=8)), 'RGF não inclui nota da SF');
+select is((select count(*)::integer from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=1 and nj->>'chave'=(select chave from fixture where n=3)),1,'caixa e robô não repetem chave');
+select ok((select (nj->>'xml') is null and nj->>'situacao'='denegada' and nj->>'motivo'='Nota denegada: sem XML autorizado.'
+  from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=1 and nj->>'chave'=(select chave from fixture where n=7)), 'denegada só na lista');
+select ok((select (nj->>'xml') is not null and nj->>'pagamento'='sem_pagamento'
+  from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=1 and nj->>'chave'=(select chave from fixture where n=1)), 'sem pagamento vai no pacote com XML');
+select is((select count(*)::integer from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=1 and nj->>'chave'=(select chave from fixture where n=11)),0,'sem data fica fora do pacote');
 select ok((public.nfe_pacote_mes_resumo('2001-11-01')#>>'{avisos,sem_data}')::integer>=1,'resumo avisa notas sem emissão');
 select ok((select bool_and(e->>'sigla' in ('RGF','SF')) from jsonb_array_elements(public.nfe_pacote_mes_resumo('2001-11-01')->'empresas') e),'resumo traz apenas empresas com nota no mês');
 select public.receive_nfe_inbox_xml(xml_text) from fixture where n in (5,13);
@@ -199,13 +199,13 @@ select ok((select (e->>'mudaram')::integer>=3 from jsonb_array_elements(public.n
 select ok(jsonb_array_length(public.nfe_pacote_mes_resumo('2001-12-01')#>'{avisos,meses_alterados}')>=1,'avisa mudança em mês anterior já gerado');
 insert into pacotes values(2,public.nfe_pacote_mes_gerar('55800425000177','2001-11-01'));
 select is((select valor->>'geracao' from pacotes where n=2),'2','geração seguinte tem outro número');
-select is((select n->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=2 and n->>'chave'=(select chave from fixture where n=5)),
+select is((select nj->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=2 and nj->>'chave'=(select chave from fixture where n=5)),
   'XML acrescentado','marca XML acrescentado');
-select is((select n->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=2 and n->>'chave'=(select chave from fixture where n=6)),
+select is((select nj->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=2 and nj->>'chave'=(select chave from fixture where n=6)),
   'situação mudou','marca situação fiscal alterada');
-select is((select n->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=2 and n->>'chave'=(select chave from fixture where n=13)),
+select is((select nj->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=2 and nj->>'chave'=(select chave from fixture where n=13)),
   'nova','marca nota nova');
-select is((select n->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') n where p.n=2 and n->>'chave'=(select chave from fixture where n=1)),
+select is((select nj->>'mudanca' from pacotes p,jsonb_array_elements(p.valor->'notas') nj where p.n=2 and nj->>'chave'=(select chave from fixture where n=1)),
   '','nota igual fica sem marca');
 select ok((select (e->>'mudaram')::integer=0 and jsonb_array_length(e->'geracoes')=2
   from jsonb_array_elements(public.nfe_pacote_mes_resumo('2001-11-01')->'empresas') e where e->>'sigla'='RGF'),'resumo atualizado, com duas gerações');
@@ -233,11 +233,11 @@ select throws_ok(format('select public.nfe_pacote_mes_resumo(%L::date)',(date_tr
 select throws_ok(format('select public.nfe_pacote_mes_gerar(''55800425000177'',%L::date)',(date_trunc('month',now() at time zone 'America/Sao_Paulo')+interval '1 month')::date),
   'P0001','Não é possível gerar pacote de mês futuro.','geração recusa futuro');
 reset role;
-select ok((select bool_and(n->>'sha256'=encode(extensions.digest(convert_to(i.xml_content,'UTF8'),'sha256'),'hex') and
-  (n->>'tamanho')::integer=octet_length(convert_to(i.xml_content,'UTF8')))
-  from pacotes p,jsonb_array_elements(p.valor->'notas') n join public.payable_nfe_inbox i on i.nfe_key=n->>'chave'
-  where p.n=2 and n->>'xml' is not null),'SHA e tamanho medidos nos mesmos bytes UTF-8 guardados');
-select ok((select total=jsonb_array_length(p.valor->'notas') and com_xml=(select count(*) from jsonb_array_elements(p.valor->'notas') n where n->>'xml' is not null)
+select ok((select bool_and(nj->>'sha256'=encode(extensions.digest(convert_to(i.xml_content,'UTF8'),'sha256'),'hex') and
+  (nj->>'tamanho')::integer=octet_length(convert_to(i.xml_content,'UTF8')))
+  from pacotes p cross join lateral jsonb_array_elements(p.valor->'notas') nj join public.payable_nfe_inbox i on i.nfe_key=nj->>'chave'
+  where p.n=2 and nj->>'xml' is not null),'SHA e tamanho medidos nos mesmos bytes UTF-8 guardados');
+select ok((select total=jsonb_array_length(p.valor->'notas') and com_xml=(select count(*) from jsonb_array_elements(p.valor->'notas') nj where nj->>'xml' is not null)
   and corte_em=(p.valor->>'corte_em')::timestamptz and gerado_por=(select id from atores where perfil='financeiro')
   from private.nfe_pacote_geracoes g join pacotes p on p.n=2 where g.cnpj='55800425000177' and g.mes='2001-11-01' and g.numero=2), 'geração registra totais, autor e corte');
 select is((select count(*)::integer from private.nfe_pacote_itens i join private.nfe_pacote_geracoes g on g.id=i.geracao_id
