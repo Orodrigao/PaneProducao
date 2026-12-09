@@ -34,6 +34,10 @@ export const CNM_LOGIN_ENDPOINT = 'Usuario/login'
 // do mesmo usuário, por isso só vale com usuário exclusivo do robô.
 export const CNM_USE_HERE_BUTTON = /^\s*usar aqui\s*$/i
 export const CNM_IN_USE_CANCEL_SELECTOR = '.sweet-alert button.cancel'
+// O SweetAlert 1 só marca a caixa com "visible" meio segundo depois de abrir.
+// Clique antes disso fecha a caixa sem rodar a ação do botão: o CNM nem
+// chega a pedir a verificação do "Usar Aqui". O robô clica só na caixa pronta.
+export const CNM_IN_USE_READY_SELECTOR = '.sweet-alert.visible'
 
 // Caixa que o CNM abre quando a empresa atingiu o limite de usuários
 // conectados: oferece desconectar outras pessoas. O robô nunca mexe nela.
@@ -272,7 +276,8 @@ async function settleWithin<T>(promise: Promise<T>, ms: number, fallback: T): Pr
 
 async function clickUseHere(page: Page): Promise<void> {
   try {
-    await page.getByRole('button', { name: CNM_USE_HERE_BUTTON }).first()
+    await page.locator(CNM_IN_USE_READY_SELECTOR)
+      .getByRole('button', { name: CNM_USE_HERE_BUTTON }).first()
       .click({ timeout: CNM_USE_HERE_WAIT_MS })
   } catch {
     throw usarAquiError('O CNM avisou que o usuário já está conectado, mas o botão Usar Aqui não apareceu.')
