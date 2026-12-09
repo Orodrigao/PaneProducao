@@ -117,6 +117,54 @@ Variáveis opcionais, sempre locais:
 Falhas salvam uma captura local em `storage/cnm/downloads/errors/`. Essa pasta
 pode conter dados operacionais e não deve ser compartilhada nem versionada.
 
+#### Robô no GitHub com usuário e senha (substitui a rotina do notebook)
+
+Decisão de 2026-12-02: o download diário sai do Chrome do notebook, que falhava
+com sessão expirada ou notebook desligado, e passa para o GitHub Actions, com
+login por usuário e senha a cada execução. Só a JC: EX tem gestão própria e JA
+está sendo vendida, e o faturamento delas não entra no da Pane.
+
+- Fase 0 (prova, sem gravar nada): `.github/workflows/cnm-prova.yml` roda
+  `scripts/cnm-prova.ts`, que entra no CNM, baixa um dia da JC e confere o XLS
+  pelo leitor do ERP. Roda só pelo botão do GitHub e só com a versão
+  integrada na `main`: código de branch nunca recebe a senha do CNM, e a
+  senha só chega a dois passos: a conferência dos segredos, antes de baixar
+  qualquer código, e o que roda o robô; a instalação de pacotes não a
+  enxerga. Os segredos `CNM_USER` e
+  `CNM_PASS` ficam no ambiente `cnm` do GitHub (Settings → Environments),
+  restrito à branch `main`; sem eles, a prova é pulada com aviso. A trava do
+  ambiente é o que impede um arquivo alterado numa branch de ler a senha.
+  Crie e restrinja o ambiente antes de cadastrar os segredos: se o primeiro
+  uso o criar sozinho, ele nasce sem trava.
+- Fases seguintes: importação direta pelo mesmo `confirm_sales_import` da
+  tela, com um usuário "robô CNM" que só importa vendas da JC; busca dos dias
+  faltantes nos últimos 35 dias, sem domingo; agendamento às 6h de Brasília
+  e e-mail quando o login falhar ou um dia não importar. Arquivo diferente
+  para um dia já importado nunca é substituído pelo robô: vira aviso.
+
+Comportamento do login (`src/integrations/cnm/login.ts`):
+
+- campos `#emailLogin` e `#senhaLogin`; o Enter não envia, o robô clica em
+  "Entrar" e lê a resposta de `Usuario/login` (`tipo: "danger"` é recusa,
+  reportada com texto fixo, sem repetir o que o servidor escreveu);
+- o CNM avisa "Usuário já autenticado" quando o mesmo usuário está em outro
+  aparelho e oferece "Usar Aqui", que derruba a outra conexão. O robô nunca
+  clica: cancela e falha com `usuario_em_uso`. Por isso o robô precisa de um
+  usuário exclusivo no CNM;
+- o navegador é limpo a cada execução, mas o número de aparelho que o CNM
+  guarda no navegador (`sessao_usuario_cnm`) é fixo (`CNM_DISPOSITIVO`,
+  padrão no código), para o robô ser sempre o mesmo aparelho;
+- o repositório é público: a saída da prova mostra só etapas e contagens,
+  sem valores, produtos, arquivo baixado ou captura de tela. Mensagem de erro
+  só aparece quando foi escrita pelo robô (`publicCnmFailure`); erro do leitor
+  de planilha, que cita produto e faturamento, mostra só o código. Bibliotecas
+  que escrevem no console por conta própria (o leitor de planilha repete
+  trechos de arquivo inesperado) ficam mudas durante a prova
+  (`guardCnmPublicOutput`): o log recebe só o resumo, com a contagem dessas
+  escritas em `escritasOcultas`. Erro solto fora do fluxo vira
+  `erro_inesperado`, sem texto, e o prazo geral de 8 minutos encerra o
+  processo mesmo com o navegador travado.
+
 ### Fase 5 — API direta
 
 - Só implementar se CNM oferecer API/documentação/credenciais oficiais.
