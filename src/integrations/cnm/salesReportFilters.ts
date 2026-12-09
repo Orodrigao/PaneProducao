@@ -253,6 +253,13 @@ async function settleWithin<T>(promise: Promise<T>, ms: number, fallback: T): Pr
   }
 }
 
+// Quem acompanha a montagem do relatório: o subpasso em andamento (para o
+// prazo geral da prova dizer onde o robô estava) e os desvios contornados.
+export interface CnmFilterObserver {
+  onStep?: (step: CnmStep) => void
+  onSignal?: (signal: CnmSignal) => void
+}
+
 export interface CnmReportPreparation {
   // O botão "Aplicar filtros" continuou travado e foi acionado pelo elemento.
   aplicarPorScript: boolean
@@ -262,16 +269,14 @@ async function applyAndCheck(
   page: Page,
   expected: CnmReportExpectation,
   timeoutMs: number,
-  onSignal?: (signal: CnmSignal) => void,
+  observer: CnmFilterObserver,
 ): Promise<CnmReportPreparation> {
+  observer.onStep?.('aplicar')
   const unlocked = await runStep(
     'aplicar',
     'O botão Aplicar filtros do CNM não respondeu.',
     () => waitApplyUnlocked(page, timeoutMs),
   )
-  // Avisa antes do clique: se um passo seguinte falhar, o resumo da prova
-  // ainda mostra que o botão foi acionado pelo elemento.
-  if (!unlocked) onSignal?.('aplicar_por_script')
 
   // A espera do pedido nasce antes do clique e as duas correm juntas, para
   // nenhuma promessa ficar solta se o clique falhar.
@@ -284,19 +289,26 @@ async function applyAndCheck(
       ),
       unlocked
         ? applyButton(page).click({ timeout: timeoutMs })
-        : applyButton(page).evaluate((element) => (element as HTMLElement).click(), undefined, { timeout: timeoutMs }),
+        // O aviso sai logo depois do clique e antes da resposta: clique que
+        // falhou não avisa, e falha depois do clique ainda mostra o aviso.
+        : applyButton(page)
+          .evaluate((element) => (element as HTMLElement).click(), undefined, { timeout: timeoutMs })
+          .then(() => observer.onSignal?.('aplicar_por_script')),
     ])
     return sent
   })
 
+  observer.onStep?.('filtro_enviado')
   const problem = checkCnmReportRequest(readRequestBody(request), expected)
   if (problem) throw filterMismatchError(problem, 'filtro_enviado')
 
+  observer.onStep?.('resposta_relatorio')
   const response = await settleWithin(request.response().catch(() => null), timeoutMs, null)
   if (!response || !response.ok()) {
     throw stepError('resposta_relatorio', 'O servidor do CNM não devolveu o relatório pedido.')
   }
 
+  observer.onStep?.('botao_xls')
   await runStep('botao_xls', 'O CNM não liberou o XLS do relatório por produto para Pane Salute.', () =>
     page.waitForFunction(
       ({ exportSelector, header }) => {
@@ -319,18 +331,21 @@ export async function applyCnmSalesFilters(
     cnmDate: string
     location: string
     timeoutMs: number
-    // Avisada no momento em que o robô toma um caminho sem falhar.
-    onSignal?: (signal: CnmSignal) => void
   },
+  observer: CnmFilterObserver = {},
 ): Promise<CnmReportPreparation> {
   const { timeoutMs } = input
-  await runStep('periodo', 'O CNM não aceitou o período do dia pedido.', () =>
+  const step = <T>(name: CnmStep, message: string, action: () => Promise<T>): Promise<T> => {
+    observer.onStep?.(name)
+    return runStep(name, message, action)
+  }
+  await step('periodo', 'O CNM não aceitou o período do dia pedido.', () =>
     fillPeriod(page, input.cnmDate, timeoutMs))
-  await runStep('abrir_filtros', 'O painel Filtros do CNM não abriu.', () =>
+  await step('abrir_filtros', 'O painel Filtros do CNM não abriu.', () =>
     openFiltersPanel(page, timeoutMs))
-  await runStep('exibir_por', 'O robô não conseguiu escolher Exibir por Produto no CNM.', () =>
+  await step('exibir_por', 'O robô não conseguiu escolher Exibir por Produto no CNM.', () =>
     chooseGrouping(page, timeoutMs))
-  await runStep('local', 'O robô não conseguiu marcar o local Pane Salute no CNM.', () =>
+  await step('local', 'O robô não conseguiu marcar o local Pane Salute no CNM.', () =>
     chooseLocation(page, input.location, timeoutMs))
-  return applyAndCheck(page, { saleDate: input.saleDate, location: input.location }, timeoutMs, input.onSignal)
+  return applyAndCheck(page, { saleDate: input.saleDate, location: input.location }, timeoutMs, observer)
 }

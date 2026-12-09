@@ -545,6 +545,19 @@ describe('loginCnm na página', () => {
     expect(calls).not.toContain('esperar recarga')
   })
 
+  it('site do CNM que não abre para em abrir_login, sem o texto do navegador', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [okScreen] })
+    ;(page as unknown as { goto: () => Promise<void> }).goto = async () => {
+      throw new Error('page.goto: net::ERR_CONNECTION_TIMED_OUT at https://app2.controlenamao.com.br/')
+    }
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_indisponivel',
+      step: 'abrir_login',
+      message: 'O robô não conseguiu abrir o site do CNM.',
+    })
+    expect(calls.some((call) => call.startsWith('preencher'))).toBe(false)
+  })
+
   it('cada parada do login diz o subpasso', async () => {
     const refused = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Senha incorreta' } })
     await expect(loginCnm(refused.page, config, credentialsForPage)).rejects.toMatchObject({

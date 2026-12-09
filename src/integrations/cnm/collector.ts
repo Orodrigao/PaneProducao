@@ -11,10 +11,11 @@ import {
   parseCnmSalesWorkbook,
   type CnmSalesReport,
 } from '../../lib/cnmSalesImport'
-import { CnmCollectorError, type CnmSignal } from './errors'
+import { CnmCollectorError } from './errors'
 import {
   applyCnmSalesFilters,
   checkCnmReportRequest,
+  type CnmFilterObserver,
   CNM_ENDPOINTS,
   CNM_SELECTORS,
   filterMismatchError,
@@ -190,15 +191,14 @@ export async function prepareCnmSalesReport(
   page: Page,
   saleDate: string,
   config: CnmCollectorConfig,
-  onSignal?: (signal: CnmSignal) => void,
+  observer: CnmFilterObserver = {},
 ): Promise<CnmReportPreparation> {
   return applyCnmSalesFilters(page, {
     saleDate,
     cnmDate: toCnmDate(saleDate),
     location: CNM_LOCATION,
     timeoutMs: config.timeoutMs,
-    onSignal,
-  })
+  }, observer)
 }
 
 export async function downloadAndValidateCnmSalesReport(input: {

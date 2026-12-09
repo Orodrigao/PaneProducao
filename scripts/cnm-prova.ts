@@ -8,7 +8,7 @@ import {
   parseCnmDownloadArgs,
   prepareCnmSalesReport,
 } from '../src/integrations/cnm/collector'
-import type { CnmSignal } from '../src/integrations/cnm/errors'
+import type { CnmSignal, CnmStep } from '../src/integrations/cnm/errors'
 import {
   CNM_EXIT_GRACE_MS,
   CNM_LOGOUT_TIMEOUT_MS,
@@ -51,8 +51,15 @@ let saleDate = ''
 let stage = 'preparar'
 // Vai no resumo mesmo quando a prova falha depois do login.
 let usarAquiClicado = false
-// Caminhos tomados sem falhar (recarga no login, botão destravado pelo robô).
+// Desvios que o robô contornou (recarga no login, botão destravado pelo robô).
 const sinais = new Set<CnmSignal>()
+// Subpasso em andamento na montagem do relatório e no XLS, para o prazo geral
+// e o erro fora do fluxo dizerem onde o robô estava.
+let passoAtual: CnmStep | undefined
+
+function currentStep(): { passo?: CnmStep } {
+  return passoAtual ? { passo: passoAtual } : {}
+}
 
 // Promessa rejeitada sem dono ou exceção fora do fluxo: sem isto o Node
 // imprimiria o erro cru no log público.
@@ -63,6 +70,7 @@ function onUnexpectedError(): void {
     ok: false,
     codigo: 'erro_inesperado',
     mensagem: 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.',
+    ...currentStep(),
     sinais: [...sinais],
     usarAquiClicado,
     sairClicado: false,
@@ -93,6 +101,7 @@ async function main(): Promise<void> {
       ok: false,
       codigo: 'tempo_esgotado',
       mensagem: 'A prova passou de 8 minutos e foi encerrada.',
+      ...currentStep(),
       sinais: [...sinais],
       usarAquiClicado,
       sairClicado: false,
@@ -123,18 +132,26 @@ async function main(): Promise<void> {
     })
 
     stage = 'abrir relatorio'
+    passoAtual = 'tela_relatorio'
     await ensureCnmSession(session.page, config)
-    await prepareCnmSalesReport(session.page, saleDate, config, (signal) => {
-      sinais.add(signal)
+    await prepareCnmSalesReport(session.page, saleDate, config, {
+      onStep: (step) => {
+        passoAtual = step
+      },
+      onSignal: (signal) => {
+        sinais.add(signal)
+      },
     })
 
     stage = 'baixar e conferir xls'
+    passoAtual = 'gerar_xls'
     const result = await downloadAndValidateCnmSalesReport({
       page: session.page,
       config,
       saleDate,
       replace: false,
     })
+    passoAtual = undefined
     const { report } = result
     const totalMatches = report.reportedNetTotal === null
       ? false
@@ -159,7 +176,9 @@ async function main(): Promise<void> {
       ok: false,
       codigo: failure.codigo,
       mensagem: failure.mensagem,
-      ...(failure.passo ? { passo: failure.passo } : {}),
+      // Erro sem subpasso próprio (navegação, leitor do XLS) fica com o
+      // subpasso em que o robô estava.
+      ...(failure.passo ? { passo: failure.passo } : currentStep()),
       usarAquiClicado,
       sairClicado: false,
     }
@@ -168,6 +187,10 @@ async function main(): Promise<void> {
   try {
     // Com ou sem sucesso, o robô tenta sair do CNM. O tempo do "Sair" cabe no
     // prazo geral com folga para o resumo; sem folga, o robô nem tenta.
+    // O resumo já guardou a falha; daqui em diante o prazo geral e o erro
+    // fora do fluxo falam do "Sair", não do último subpasso do relatório.
+    stage = 'sair'
+    passoAtual = undefined
     let sairClicado = false
     if (session) {
       const budget = Math.min(CNM_LOGOUT_TIMEOUT_MS, deadlineAt - Date.now() - CNM_EXIT_GRACE_MS)

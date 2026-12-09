@@ -424,10 +424,19 @@ export async function loginCnm(
   credentials: CnmCredentials,
   options: CnmLoginOptions = { exclusiveUser: false },
 ): Promise<void> {
-  await page.goto(`${CNM_BASE_URL}#!/login`, {
-    waitUntil: 'domcontentloaded',
-    timeout: config.timeoutMs,
-  })
+  try {
+    await page.goto(`${CNM_BASE_URL}#!/login`, {
+      waitUntil: 'domcontentloaded',
+      timeout: config.timeoutMs,
+    })
+  } catch {
+    throw new CnmCollectorError(
+      'login_indisponivel',
+      'O robô não conseguiu abrir o site do CNM.',
+      undefined,
+      'abrir_login',
+    )
+  }
 
   const email = page.locator(CNM_LOGIN_SELECTORS.email).first()
   const password = page.locator(CNM_LOGIN_SELECTORS.password).first()

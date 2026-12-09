@@ -231,7 +231,8 @@ Montagem do relatório (`src/integrations/cnm/salesReportFilters.ts`), desde
   exatamente um local, "Pane Salute". Lista de locais vazia, no CNM, quer
   dizer todas as lojas. Fora disso, o robô para com `filtro_divergente` antes
   de guardar o arquivo;
-- cada parada traz o subpasso em `passo`, de vocabulário fixo:
+- cada parada traz o subpasso em `passo`, de vocabulário fixo, inclusive o
+  prazo geral de 8 minutos e o erro fora do fluxo durante o relatório e o XLS:
   `abrir_login`, `enviar_login`, `resposta_login`, `usar_aqui`,
   `confirmar_entrada`, `tela_relatorio`, `periodo`, `abrir_filtros`,
   `exibir_por`, `local`, `aplicar`, `filtro_enviado`, `resposta_relatorio`,

@@ -57,6 +57,10 @@ interface FakeFilterOptions {
   responseFails?: boolean
   // O botão do XLS não liga.
   exportStaysOff?: boolean
+  // O clique pelo elemento falha no navegador.
+  scriptClickFails?: boolean
+  // O CNM não manda o pedido do relatório depois do clique.
+  requestNeverSent?: boolean
 }
 
 type Filter = { hasText?: RegExp, hasNotText?: RegExp }
@@ -96,6 +100,7 @@ function fakeFilterPage(options: FakeFilterOptions = {}) {
           calls.push(locked ? 'Aplicar travado' : 'Aplicar livre')
           return locked
         }
+        if (options.scriptClickFails) throw new Error('locator.evaluate: Element is not attached to the DOM')
         calls.push('clicar Aplicar pelo elemento')
         applied = true
         return undefined
@@ -172,7 +177,7 @@ function fakeFilterPage(options: FakeFilterOptions = {}) {
       })).toBe(true)
       // Como o Playwright: o pedido só sai se o botão foi acionado.
       await new Promise((resolve) => setTimeout(resolve, 0))
-      if (!applied) throw new Error('tempo esgotado')
+      if (!applied || options.requestNeverSent) throw new Error('tempo esgotado')
       calls.push('pedido do relatório')
       return {
         postDataJSON: () => body(),
@@ -229,7 +234,7 @@ describe('filtros do relatório pela tela', () => {
   it('com Aplicar sempre travado, aciona o botão pelo elemento e avisa', async () => {
     const { page, calls } = fakeFilterPage({ applyLockedChecks: Number.POSITIVE_INFINITY })
     const signals: string[] = []
-    const result = await applyCnmSalesFilters(page, { ...input, onSignal: (signal) => signals.push(signal) })
+    const result = await applyCnmSalesFilters(page, input, { onSignal: (signal) => signals.push(signal) })
     expect(result).toEqual({ aplicarPorScript: true })
     expect(signals).toEqual(['aplicar_por_script'])
     expect(calls.filter((call) => call === 'fechar Filtros')).toHaveLength(CNM_APPLY_UNLOCK_ATTEMPTS)
@@ -240,15 +245,41 @@ describe('filtros do relatório pela tela', () => {
   it('o aviso do clique pelo elemento fica registrado mesmo se o passo seguinte falhar', async () => {
     const { page } = fakeFilterPage({ applyLockedChecks: Number.POSITIVE_INFINITY, responseFails: true })
     const signals: string[] = []
-    await expect(applyCnmSalesFilters(page, { ...input, onSignal: (signal) => signals.push(signal) }))
+    await expect(applyCnmSalesFilters(page, input, { onSignal: (signal) => signals.push(signal) }))
       .rejects.toMatchObject({ code: 'relatorio_indisponivel', step: 'resposta_relatorio' })
     expect(signals).toEqual(['aplicar_por_script'])
+  })
+
+  it('clique pelo elemento que falha não avisa e para no passo aplicar', async () => {
+    const { page } = fakeFilterPage({ applyLockedChecks: Number.POSITIVE_INFINITY, scriptClickFails: true })
+    const signals: string[] = []
+    await expect(applyCnmSalesFilters(page, input, { onSignal: (signal) => signals.push(signal) }))
+      .rejects.toMatchObject({ code: 'relatorio_indisponivel', step: 'aplicar' })
+    expect(signals).toEqual([])
+  })
+
+  it('clique pelo elemento feito, mas sem pedido do CNM: avisa o clique e para em aplicar', async () => {
+    const { page } = fakeFilterPage({ applyLockedChecks: Number.POSITIVE_INFINITY, requestNeverSent: true })
+    const signals: string[] = []
+    await expect(applyCnmSalesFilters(page, input, { onSignal: (signal) => signals.push(signal) }))
+      .rejects.toMatchObject({ code: 'relatorio_indisponivel', step: 'aplicar' })
+    expect(signals).toEqual(['aplicar_por_script'])
+  })
+
+  it('informa o subpasso em andamento, na ordem da tela', async () => {
+    const { page } = fakeFilterPage()
+    const steps: string[] = []
+    await applyCnmSalesFilters(page, input, { onStep: (step) => steps.push(step) })
+    expect(steps).toEqual([
+      'periodo', 'abrir_filtros', 'exibir_por', 'local',
+      'aplicar', 'filtro_enviado', 'resposta_relatorio', 'botao_xls',
+    ])
   })
 
   it('com Aplicar livre, não avisa nada', async () => {
     const { page } = fakeFilterPage()
     const signals: string[] = []
-    await applyCnmSalesFilters(page, { ...input, onSignal: (signal) => signals.push(signal) })
+    await applyCnmSalesFilters(page, input, { onSignal: (signal) => signals.push(signal) })
     expect(signals).toEqual([])
   })
 
@@ -264,6 +295,11 @@ describe('filtros do relatório pela tela', () => {
       const failure = await failureOf(options)
       expect(failure.code).toBe('relatorio_indisponivel')
       expect(failure.step).toBe(step)
+      // O aviso do subpasso vem antes da operação: o último aviso é o da parada.
+      const steps: string[] = []
+      await applyCnmSalesFilters(fakeFilterPage(options).page, input, { onStep: (name) => steps.push(name) })
+        .catch(() => undefined)
+      expect(steps.at(-1)).toBe(step)
       expect(failure.message).not.toMatch(/tempo esgotado|ausente|inesperad/)
     }
   })
