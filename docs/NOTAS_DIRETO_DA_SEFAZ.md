@@ -407,3 +407,93 @@ da função: nunca vai ao banco, a registro, a teste ou ao repositório. Cada
 rodada só começa consultas à Focus nos primeiros 75 segundos, divididos entre
 as empresas para uma não deixar a outra sem busca, e termina em no máximo uns 2
 minutos.
+
+## Pacote do mês para a contadora (XML do mês)
+
+No Contas a pagar, dentro de **Notas recebidas**, a seção **Pacote do mês para a
+contadora** permite baixar um ZIP por empresa e mês. Quem já tem a permissão
+de importar XML na JC, e os administradores, pode baixar todas as empresas do
+grupo. Os demais perfis não acessam nem a seção nem as funções do banco.
+
+1. Escolha o **mês de emissão no horário de Brasília**. O padrão é o mês
+   anterior; mês futuro não é aceito. Uma nota emitida em 30/11 às 23h30 fica
+   em novembro, mesmo sendo 01/12 no relógio UTC do servidor.
+2. Confira a quantidade de notas com e sem XML por empresa, as canceladas,
+   denegadas, sem pagamento e o aviso de cobertura do robô.
+3. Toque em **Baixar pacote da RGF** (ou da outra empresa). Aguarde a
+   conferência dos arquivos e envie o ZIP baixado à contadora pelo canal
+   habitual. O ERP registra **pacote gerado**; ele não sabe se você o enviou.
+
+O ZIP se chama `XML-RGF-55800425000177-2026-11-1.zip`, por exemplo. O último
+número identifica a geração. Cada nota com XML guardado tem seu arquivo
+`<chave>-nfe.xml`; canceladas pela SEFAZ ficam na pasta `canceladas/`.
+Cancelamento de conta a pagar no ERP não altera a situação fiscal. Denegadas
+aparecem só na lista, sem XML autorizado. XML de eventos, como cancelamento e
+carta de correção, não faz parte deste pacote.
+
+O arquivo `lista-notas-RGF-2026-11.csv` lista **todas as notas conhecidas do
+mês**, com ou sem XML. Abre no Excel com acentos, colunas separadas por `;`,
+valores com vírgula decimal, emissão com data e hora de Brasília, chave em
+grupos de quatro dígitos e CNPJ com pontuação. Traz emitente, número e série,
+valor, situação fiscal, pagamento, presença do XML e motivo de faltar,
+origem, entrada no ERP, mudança desde a geração anterior, tamanho do XML,
+SHA-256 e aviso. Textos são protegidos contra interpretação como fórmula.
+A emissão guardada no ERP define o mês; se divergir da emissão dentro do XML,
+a lista avisa. Notas sem data de emissão ficam fora de todos os meses e
+aparecem como aviso no resumo.
+
+O pacote é montado na hora, sem congelar o mês. Cada geração registra empresa,
+mês, autor, horário, instante de corte e, por chave, situação fiscal, versão,
+presença, tamanho e SHA-256 do XML. Na comparação com a geração anterior:
+
+- **nova**: a nota ainda não estava naquela geração;
+- **XML acrescentado**: antes estava sem arquivo e agora o XML chegou;
+- **situação mudou**: a situação fiscal mudou (por exemplo, cancelada depois).
+  A versão da Focus fica no histórico, mas muda a cada evento da nota (ciência,
+  XML liberado) e por isso não marca mudança sozinha;
+- **XML retirado**: a geração anterior levou o XML e esta não leva (por exemplo,
+  a nota passou a constar como denegada);
+- **XML diferente**: o arquivo guardado não confere com o da geração anterior
+  (não deve acontecer, porque o XML guardado não pode ser trocado). Uma nota pode
+  ter mais de uma marca, separadas por ponto e vírgula;
+- campo vazio: a nota continua igual.
+
+O resumo também avisa quando um mês anterior já gerado mudou. Gere o pacote
+inteiro novamente e envie à contadora; a lista identifica as diferenças.
+O navegador confere o SHA-256 e o tamanho de cada XML com os valores do banco
+antes de montar o ZIP, preservando os bytes UTF-8 do texto guardado. Se houver
+divergência, nenhum arquivo é baixado. Falha depois do registro da geração
+permite tentar de novo, com outro número de geração.
+
+NF-e em que **todos** os meios de pagamento são 90 ficam guardadas como
+**Sem pagamento: não gera conta a pagar**, pelo robô ou pelo envio à mão.
+Entram no pacote, aparecem nas concluídas e não oferecem Conferir, não criam
+compra e não contam no alarme. Uma recusa ainda sem arquivo continua pendente.
+Notas com pagamento misto, 90 e outro meio, continuam no fluxo de contas a pagar.
+A correção recupera apenas recusas antigas de sem pagamento que ainda estejam
+autorizadas, completas na Focus e sem XML nem compra no ERP: o robô pode
+baixá-las novamente na rodada seguinte.
+
+Limites por geração: **500 notas e 20 MB de XML**. Acima disso, o servidor
+recusa o pacote inteiro e não registra geração. O ZIP usa formato clássico,
+sem compressão e sem biblioteca adicional; o navegador recusa mais de 65.535
+arquivos ou 4 GB. Não há envio automático, coleta de eventos nem garantia de
+guarda fora do banco. A conservação a longo prazo depende dos backups e da
+retenção do banco; o ZIP baixado é uma cópia adicional.
+
+Limite conhecido da comparação: se uma nota sai do mês depois de gerada (por
+exemplo, o robô perde a data de emissão dela), o resumo conta a mudança, mas a
+lista da geração seguinte só traz as chaves atuais e não aponta qual saiu. Se
+era a única nota da empresa no mês, a empresa some do resumo daquele mês.
+
+O aviso de busca automática não confirmada usa as empresas cadastradas e o último resultado
+registrado da busca. Sem resultado ou com `sem_token`, não há cobertura
+automática confirmada. Ele não consulta tokens e pode levar até a próxima
+rodada para refletir uma troca de configuração. XML já guardado continua no
+pacote mesmo se o robô for desligado depois.
+
+Na leitura de produção de 08/12/2026, dez notas da RGF de novembro estavam
+sem XML porque a SEFAZ não liberou a ciência no prazo. O pacote não recupera
+esses arquivos: elas aparecem na lista com o motivo, até que um XML seja
+obtido do fornecedor e enviado à mão. Nenhum documento fiscal real integra
+os testes ou o seed desta funcionalidade.

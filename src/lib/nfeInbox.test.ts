@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/lib/supabase', () => ({ supabase: { rpc: vi.fn() } }))
 import { supabase } from '@/lib/supabase'
-import { canUseNfeInbox, formatCnpj, inboxBatchSummary, loadNfeInbox, nfeInboxResultLabel, nfeInboxStatusLabel, readXmlFileText, sendInboxFiles, type NfeInboxReceiveResult } from './nfeInbox'
+import { canUseNfeInbox, formatCnpj, inboxBatchSummary, loadNfeInbox, nfeInboxCanReview, nfeInboxResultLabel, nfeInboxStatusLabel, readXmlFileText, sendInboxFiles, type NfeInboxReceiveResult } from './nfeInbox'
 
 const success: NfeInboxReceiveResult = { resultado: 'entrou', motivo: null, mensagem: 'Recebida', id: '1', chave: '1', numero: '1', emitente: '[TESTE]', ja_no_erp: false }
 const file = (name: string, text = '<NFe/>') => ({ name, text: async () => text })
+
+it('sem pagamento tem rótulo e nunca oferece Conferir mesmo com XML', () => {
+  expect(nfeInboxStatusLabel('sem_pagamento')).toBe('Sem pagamento: não gera conta a pagar')
+  expect(nfeInboxCanReview({ has_xml: true, status: 'sem_pagamento' })).toBe(false)
+  expect(nfeInboxCanReview({ has_xml: true, status: 'esperando_conferencia' })).toBe(true)
+  expect(nfeInboxCanReview({ has_xml: false, status: 'esperando_conferencia' })).toBe(false)
+})
 
 describe('permissão da caixa', () => {
   it('espelha admin e a concessão de importação na JC, sem depender da loja do perfil', () => {

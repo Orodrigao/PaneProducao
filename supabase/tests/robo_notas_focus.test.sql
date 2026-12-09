@@ -1,14 +1,14 @@
 -- Dados inteiramente fictícios; o seed pode estar presente. Nenhuma contagem depende de caixa vazia.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(212);
+select plan(215);
 do $$ begin
   perform set_config('test.robo_secret', (select decrypted_secret from vault.decrypted_secrets where name='notas_focus_cron_secret'), true);
 end; $$;
 create temp table robo_fixture(n integer primary key, chave text, xml_text text);
 insert into robo_fixture(n, chave)
 select n, primeiros || case when soma % 11 < 2 then 0 else 11 - soma % 11 end::text
-from generate_series(1, 27) n
+from generate_series(1, 28) n
 cross join lateral (select '4326119500000000019955001' || lpad((830000+n)::text,9,'0') || '198300001' as primeiros) b
 cross join lateral (select sum(substring(b.primeiros from i for 1)::integer * (2 + (43-i) % 8))::integer as soma from generate_series(1,43) i) d;
 update robo_fixture set xml_text = '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe' || chave || '">' ||
@@ -367,7 +367,20 @@ select is((public.notas_focus_gravar_xml(current_setting('test.robo_secret'), cu
 
 select is((public.notas_focus_gravar_xml(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid, (select chave from robo_fixture where n=1), (select xml_text from robo_fixture where n=1)))->>'resultado', 'ja_tinha', 'repetição do XML preserva o original');
 
+-- O retorno continua sendo sucesso para o robô, inclusive sem conta a pagar.
+select public.notas_focus_registrar_pagina(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  '55800425000177', jsonb_build_array(pg_temp.robo_doc(28,1) || '{"nfe_completa":true}'::jsonb));
+select is((public.notas_focus_gravar_xml(current_setting('test.robo_secret'), current_setting('test.robo_exec')::uuid,
+  (select chave from robo_fixture where n=28), (select replace(xml_text,'</infNFe>',
+    '<pag><detPag><tPag>90</tPag></detPag></pag></infNFe>') from robo_fixture where n=28)))->>'resultado',
+  'completou', 'sem pagamento completa resumo e conta como sucesso no robô');
+
 reset role;
+
+select ok((select payment_kind='sem_pagamento' and document_state='xml_completo' and xml_content is not null
+  from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=28)), 'robô guarda o XML sem pagamento');
+select is((select xml_estado from private.nfe_robo_notas where chave=(select chave from robo_fixture where n=28)),
+  'gravado', 'sem pagamento não permanece recusado no controle do robô');
 
 select ok((select source='sefaz' and document_state='xml_completo' and xml_content=(select xml_text from robo_fixture where n=1) from public.payable_nfe_inbox where nfe_key=(select chave from robo_fixture where n=1)), 'XML na caixa mantém origem SEFAZ');
 

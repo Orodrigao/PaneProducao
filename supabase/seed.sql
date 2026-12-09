@@ -2428,6 +2428,49 @@ insert into public.cash_closings(store,closing_date,weekday_label,banri_amount,s
 values('jc','2026-08-20','quinta',150,50,100,100,300,300,'fechamento-antigo-seed','[TESTE] Fechamento antigo')
 on conflict(store,closing_date) do nothing;
 
+-- Pacote mensal fictício. Mês fixo, emissor inventado e chaves exclusivas desta prova.
+-- Reaplicar não troca XML nem apaga gerações feitas pelo roteiro.
+do $$
+declare n integer; primeiros text; chave text; soma integer; i integer; dv integer;
+  emissao text; destinatario text; pagamento text; conteudo text;
+begin
+  for n in 1..8 loop
+    primeiros := '4326119500000000019955001' || lpad((840000+n)::text, 9, '0') || '198400001';
+    -- A chave da nota do dia 1/12 também identifica dezembro.
+    if n = 7 then primeiros := overlay(primeiros placing '12' from 5 for 2); end if;
+    soma := 0;
+    for i in 1..43 loop soma := soma + substring(primeiros from i for 1)::integer * (2 + (43-i) % 8); end loop;
+    dv := case when soma % 11 < 2 then 0 else 11 - soma % 11 end;
+    chave := primeiros || dv;
+    emissao := case when n = 6 then '2026-11-30T23:30:00-03:00' when n = 7 then '2026-12-01T00:10:00-03:00'
+      else '2026-11-10T10:00:00-03:00' end;
+    destinatario := case when n = 8 then '58286372000106' else '55800425000177' end;
+    pagamento := case when n = 3 then '90' else '15' end;
+    conteudo := '<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe"><NFe><infNFe Id="NFe' || chave || '">' ||
+      '<ide><cUF>43</cUF><mod>55</mod><serie>1</serie><nNF>' || (840000+n) || '</nNF><tpEmis>1</tpEmis><cNF>98400001</cNF><cDV>' || dv ||
+      '</cDV><tpAmb>1</tpAmb><dhEmi>' || emissao || '</dhEmi></ide><emit><CNPJ>95000000000199</CNPJ><xNome>[TESTE] Pacote mensal ' || n ||
+      '</xNome></emit><dest><CNPJ>' || destinatario || '</CNPJ></dest><det nItem="1"><prod><cProd>TESTE</cProd><xProd>[TESTE] Item fictício</xProd></prod></det>' ||
+      '<total><ICMSTot><vNF>10.00</vNF></ICMSTot></total><pag><detPag><tPag>' || pagamento || '</tPag><vPag>10.00</vPag></detPag></pag>' ||
+      '</infNFe></NFe><protNFe><infProt><chNFe>' || chave || '</chNFe><cStat>100</cStat></infProt></protNFe></nfeProc>';
+    if not (private.nfe_inbox_ler_xml(conteudo)->>'ok')::boolean then raise exception 'XML fictício do pacote mensal inválido.'; end if;
+    insert into public.payable_nfe_inbox(nfe_key, recipient_cnpj, emitter_cnpj, nfe_number, nfe_series,
+      emitter_name, issued_at, total_value, source, document_state, xml_content, payment_kind, received_at)
+    values (chave, destinatario, '95000000000199', (840000+n)::text, '1', '[TESTE] Pacote mensal ' || n,
+      emissao::timestamptz, 10, case when n in (1,4,5) then 'sefaz' else 'xml_manual' end,
+      case when n = 5 then 'somente_resumo' else 'xml_completo' end, case when n = 5 then null else conteudo end,
+      case when n = 3 then 'sem_pagamento' else 'a_pagar' end, '2026-12-02T10:00:00-03:00')
+    on conflict do nothing;
+    if n in (1,4,5) then
+      insert into private.nfe_robo_notas(chave, cnpj, versao, situacao, nfe_completa, emitente_nome, emitida_em,
+        valor_total, ciencia_estado, xml_estado, vista_em)
+      values (chave, destinatario, 840000+n, case when n = 4 then 'cancelada' else 'autorizada' end,
+        n <> 5, '[TESTE] Pacote mensal ' || n, emissao::timestamptz, 10, 'nao_precisa',
+        case when n = 5 then 'aguardando' else 'gravado' end, '2026-12-02T10:00:00-03:00') on conflict do nothing;
+    end if;
+  end loop;
+end;
+$$;
+
 -- Duas notas fictícias do robô, só para a caixa do preview. Reaplicar preserva o original.
 insert into public.payable_nfe_inbox(nfe_key, recipient_cnpj, emitter_cnpj, nfe_number, nfe_series,
   emitter_name, issued_at, total_value, source, document_state)
