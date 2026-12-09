@@ -7,6 +7,8 @@ import {
   CNM_SESSION_IN_USE_TEXT,
   classifyCnmLoginResponse,
   classifyCnmLoginState,
+  CNM_PUBLISH_FLUSH_MS,
+  createCnmProofReporter,
   guardCnmPublicOutput,
   loginCnm,
   publicCnmFailure,
@@ -224,10 +226,17 @@ describe('trava da saída pública', () => {
     const record = (...data: unknown[]) => {
       consoleLines.push(data.map(String).join(' '))
     }
+    // O log confirma a escrita chamando o callback, como o stdout real.
+    const writer = (lines: string[]) => ((chunk: unknown, ...rest: unknown[]) => {
+      lines.push(String(chunk))
+      const callback = rest.find((arg) => typeof arg === 'function')
+      if (callback) setTimeout(() => (callback as () => void)(), 0)
+      return true
+    }) as NodeJS.WritableStream['write']
     const target = {
       console: { log: record, info: record, warn: record, error: record, debug: record, trace: record, dir: record, table: record },
-      stdout: { write: ((chunk: unknown) => { stdout.push(String(chunk)); return true }) as NodeJS.WritableStream['write'] },
-      stderr: { write: ((chunk: unknown) => { stderr.push(String(chunk)); return true }) as NodeJS.WritableStream['write'] },
+      stdout: { write: writer(stdout) },
+      stderr: { write: writer(stderr) },
     }
     return { target, stdout, stderr, consoleLines }
   }
@@ -244,7 +253,7 @@ describe('trava da saída pública', () => {
       target.stdout.write('linha solta', callback)
       await Promise.resolve()
       expect(callback).toHaveBeenCalledTimes(1)
-      output.publish('{"ok":true}')
+      await output.publish('{"ok":true}')
     } finally {
       output.restore()
     }
@@ -296,6 +305,98 @@ describe('trava da saída pública', () => {
       expect(streams.stderr.join('')).not.toContain('PRODUTO_FICTICIO_123')
     } finally {
       spy.mockRestore()
+    }
+  })
+})
+
+
+describe('encerramento da prova', () => {
+  const failure = { dia: '2026-12-08', etapa: 'login', ok: false, codigo: 'erro_inesperado', mensagem: 'fixa' }
+
+  function fakeDeps(appendSummary: (markdown: string) => Promise<void> = async () => undefined) {
+    const published: string[] = []
+    const exits: number[] = []
+    const exitCodes: number[] = []
+    const deps = {
+      output: {
+        publish: async (text: string) => {
+          published.push(text)
+        },
+        hiddenWrites: () => 3,
+      },
+      appendSummary,
+      exit: (code: number) => {
+        exits.push(code)
+      },
+      setExitCode: (code: number) => {
+        exitCodes.push(code)
+      },
+      graceMs: 10_000,
+    }
+    return { deps, published, exits, exitCodes }
+  }
+
+  it('espera o log confirmar o resumo, mas não para sempre', async () => {
+    vi.useFakeTimers()
+    try {
+      const silent = { write: (() => true) as NodeJS.WritableStream['write'] }
+      const quiet = () => undefined
+      const fakeConsole = { log: quiet, info: quiet, warn: quiet, error: quiet, debug: quiet, trace: quiet, dir: quiet, table: quiet }
+      const output = guardCnmPublicOutput({ console: fakeConsole, stdout: silent, stderr: silent })
+      let done = false
+      void output.publish('resumo').then(() => {
+        done = true
+      })
+      await vi.advanceTimersByTimeAsync(CNM_PUBLISH_FLUSH_MS - 1)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toBe(true)
+      output.restore()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('publica um resumo só, com a contagem do que foi calado', async () => {
+    const { deps, published } = fakeDeps()
+    const reporter = createCnmProofReporter(deps)
+    await reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true, itens: 12 })
+    await reporter.publish(failure)
+    expect(published).toHaveLength(1)
+    expect(JSON.parse(published[0] ?? '{}')).toMatchObject({ ok: true, itens: 12, escritasOcultas: 3 })
+  })
+
+  it('erro solto depois do resumo de sucesso deixa o job vermelho, sem publicar de novo', async () => {
+    const { deps, published, exits, exitCodes } = fakeDeps()
+    const reporter = createCnmProofReporter(deps)
+    await reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true })
+    reporter.unexpected(failure)
+    expect(exitCodes).toEqual([1])
+    expect(published).toHaveLength(1)
+    expect(exits).toEqual([])
+  })
+
+  it('erro solto antes do resumo publica erro_inesperado e encerra com 1', async () => {
+    const { deps, published, exits } = fakeDeps()
+    const reporter = createCnmProofReporter(deps)
+    reporter.unexpected(failure)
+    await vi.waitFor(() => expect(exits).toContain(1))
+    expect(JSON.parse(published[0] ?? '{}')).toMatchObject({ codigo: 'erro_inesperado', ok: false })
+  })
+
+  it('gravação do resumo pendurada não impede o encerramento pelo prazo', async () => {
+    vi.useFakeTimers()
+    try {
+      const { deps, published, exits } = fakeDeps(() => new Promise<void>(() => undefined))
+      const reporter = createCnmProofReporter(deps)
+      reporter.failAndExit({ ...failure, codigo: 'tempo_esgotado' })
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(published).toHaveLength(1)
+      expect(exits).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(exits).toEqual([1])
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

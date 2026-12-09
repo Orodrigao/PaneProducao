@@ -9,6 +9,7 @@ import {
   prepareCnmSalesReport,
 } from '../src/integrations/cnm/collector'
 import {
+  createCnmProofReporter,
   guardCnmPublicOutput,
   launchCnmEphemeralBrowser,
   loginCnm,
@@ -25,57 +26,37 @@ import {
 // a saída mostra só etapas e contagens: nenhum valor, produto ou captura de tela.
 
 // Daqui em diante, nada que uma biblioteca escreva no console chega ao log:
-// só o resumo publicado abaixo.
+// só o resumo publicado pelo robô.
 const output = guardCnmPublicOutput()
 
-interface ProofSummary {
-  dia: string
-  etapa: string
-  ok: boolean
-  itens?: number
-  totalConfere?: boolean
-  avisos?: number
-  codigo?: string
-  mensagem?: string
-  escritasOcultas?: number
-}
+const reporter = createCnmProofReporter({
+  output,
+  appendSummary: async (markdown) => {
+    const summaryPath = process.env.GITHUB_STEP_SUMMARY
+    if (summaryPath) await appendFile(summaryPath, markdown)
+  },
+  exit: (code) => process.exit(code),
+  setExitCode: (code) => {
+    process.exitCode = code
+  },
+})
 
-// Um resumo final por execução: quem chega primeiro (sucesso, falha, erro solto
-// ou prazo geral) publica; os outros ficam calados.
-let terminalClaimed = false
 let saleDate = ''
 let stage = 'preparar'
 
-async function publish(summary: ProofSummary): Promise<void> {
-  if (terminalClaimed) return
-  terminalClaimed = true
-  const text = JSON.stringify({ ...summary, escritasOcultas: output.hiddenWrites() }, null, 2)
-  output.publish(text)
-  const summaryPath = process.env.GITHUB_STEP_SUMMARY
-  if (summaryPath) {
-    await appendFile(summaryPath, `## Prova CNM, fase 0\n\n\`\`\`json\n${text}\n\`\`\`\n`)
-  }
-}
-
-function failAndExit(codigo: string, mensagem: string): void {
-  void publish({ dia: saleDate || 'invalido', etapa: stage, ok: false, codigo, mensagem })
-    .catch(() => undefined)
-    .finally(() => process.exit(1))
-}
-
 // Promessa rejeitada sem dono ou exceção fora do fluxo: sem isto o Node
-// imprimiria o erro cru no log público. Depois do resumo publicado, só pode ser
-// sobra do navegador fechado e é ignorada.
-process.on('unhandledRejection', () => {
-  if (!terminalClaimed) {
-    failAndExit('erro_inesperado', 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.')
-  }
-})
-process.on('uncaughtException', () => {
-  if (!terminalClaimed) {
-    failAndExit('erro_inesperado', 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.')
-  }
-})
+// imprimiria o erro cru no log público.
+function onUnexpectedError(): void {
+  reporter.unexpected({
+    dia: saleDate || 'invalido',
+    etapa: stage,
+    ok: false,
+    codigo: 'erro_inesperado',
+    mensagem: 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.',
+  })
+}
+process.on('unhandledRejection', onUnexpectedError)
+process.on('uncaughtException', onUnexpectedError)
 
 // Prazo geral menor que o do job (10 min). Encerra o processo mesmo que o
 // resumo já tenha saído e a limpeza do navegador tenha travado.
@@ -92,7 +73,13 @@ async function main(): Promise<void> {
   let session: CnmEphemeralBrowser | null = null
   let downloadDir: string | null = null
   const deadline = setTimeout(() => {
-    failAndExit('tempo_esgotado', 'A prova passou de 8 minutos e foi encerrada.')
+    reporter.failAndExit({
+      dia: saleDate || 'invalido',
+      etapa: stage,
+      ok: false,
+      codigo: 'tempo_esgotado',
+      mensagem: 'A prova passou de 8 minutos e foi encerrada.',
+    })
   }, GLOBAL_DEADLINE_MS)
   deadline.unref()
 
@@ -125,7 +112,7 @@ async function main(): Promise<void> {
       ? false
       : Math.abs(report.reportedNetTotal - report.calculatedNetTotal) < 0.01
 
-    await publish({
+    await reporter.publish({
       dia: saleDate,
       etapa: 'concluida',
       ok: true,
@@ -135,14 +122,14 @@ async function main(): Promise<void> {
     })
   } catch (error: unknown) {
     const failure = publicCnmFailure(error, credentials)
-    await publish({
+    process.exitCode = 1
+    await reporter.publish({
       dia: saleDate || 'invalido',
       etapa: stage,
       ok: false,
       codigo: failure.codigo,
       mensagem: failure.mensagem,
     })
-    process.exitCode = 1
   } finally {
     await session?.browser.close().catch(() => undefined)
     if (downloadDir) await rm(downloadDir, { recursive: true, force: true }).catch(() => undefined)
@@ -151,6 +138,6 @@ async function main(): Promise<void> {
 }
 
 main().catch(() => {
-  output.publish('A prova não conseguiu publicar o resumo.')
   process.exitCode = 1
+  void output.publish('A prova não conseguiu publicar o resumo.')
 })

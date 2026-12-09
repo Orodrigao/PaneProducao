@@ -358,10 +358,15 @@ export interface CnmOutputTarget {
 }
 
 export interface CnmPublicOutput {
-  publish: (text: string) => void
+  // Resolve quando o log confirmou a escrita, ou depois de uma espera curta.
+  publish: (text: string) => Promise<void>
   hiddenWrites: () => number
   restore: () => void
 }
+
+// Espera máxima pela confirmação do log: sair antes pode cortar o resumo num
+// pipe; esperar para sempre impediria o encerramento.
+export const CNM_PUBLISH_FLUSH_MS = 2_000
 
 export function guardCnmPublicOutput(
   target: CnmOutputTarget = { console, stdout: process.stdout, stderr: process.stderr },
@@ -390,9 +395,18 @@ export function guardCnmPublicOutput(
   target.stderr.write = swallow
 
   return {
-    publish: (text) => {
-      originalStdoutWrite.call(target.stdout, text.endsWith('\n') ? text : `${text}\n`)
-    },
+    publish: (text) => new Promise<void>((resolve) => {
+      const fallback = setTimeout(resolve, CNM_PUBLISH_FLUSH_MS)
+      originalStdoutWrite.call(
+        target.stdout,
+        text.endsWith('\n') ? text : `${text}\n`,
+        'utf8',
+        () => {
+          clearTimeout(fallback)
+          resolve()
+        },
+      )
+    }),
     hiddenWrites: () => hidden,
     restore: () => {
       for (const [method, original] of originalConsole) consoleTarget[method] = original
@@ -400,4 +414,72 @@ export function guardCnmPublicOutput(
       target.stderr.write = originalStderrWrite
     },
   }
+}
+
+// Resumo da prova: o que vai para o log e para o resumo do job.
+export interface CnmProofSummary {
+  dia: string
+  etapa: string
+  ok: boolean
+  itens?: number
+  totalConfere?: boolean
+  avisos?: number
+  codigo?: string
+  mensagem?: string
+}
+
+export interface CnmProofReporterDeps {
+  output: Pick<CnmPublicOutput, 'publish' | 'hiddenWrites'>
+  appendSummary: (markdown: string) => Promise<void>
+  exit: (code: number) => void
+  setExitCode: (code: number) => void
+  graceMs?: number
+}
+
+export interface CnmProofReporter {
+  publish: (summary: CnmProofSummary) => Promise<void>
+  failAndExit: (summary: CnmProofSummary) => void
+  unexpected: (summary: CnmProofSummary) => void
+}
+
+// Tempo para o resumo sair antes do encerramento forçado.
+export const CNM_EXIT_GRACE_MS = 10_000
+
+// Um resumo por execução: quem chega primeiro (sucesso, falha, erro solto ou
+// prazo geral) publica; os outros ficam calados. Erro solto nunca termina com
+// código 0, mesmo depois do resumo de sucesso, e o encerramento forçado não
+// depende de a gravação do resumo terminar.
+export function createCnmProofReporter(deps: CnmProofReporterDeps): CnmProofReporter {
+  let claimed = false
+
+  async function publish(summary: CnmProofSummary): Promise<void> {
+    if (claimed) return
+    claimed = true
+    const text = JSON.stringify(
+      { ...summary, escritasOcultas: deps.output.hiddenWrites() },
+      null,
+      2,
+    )
+    await deps.output.publish(text)
+    await deps.appendSummary(`## Prova CNM, fase 0\n\n\`\`\`json\n${text}\n\`\`\`\n`)
+  }
+
+  function failAndExit(summary: CnmProofSummary): void {
+    deps.setExitCode(1)
+    const forced = setTimeout(() => deps.exit(1), deps.graceMs ?? CNM_EXIT_GRACE_MS)
+    forced.unref?.()
+    void publish(summary)
+      .catch(() => undefined)
+      .finally(() => deps.exit(1))
+  }
+
+  function unexpected(summary: CnmProofSummary): void {
+    if (claimed) {
+      deps.setExitCode(1)
+      return
+    }
+    failAndExit(summary)
+  }
+
+  return { publish, failAndExit, unexpected }
 }
