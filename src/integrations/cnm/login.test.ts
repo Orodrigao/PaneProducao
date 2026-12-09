@@ -194,6 +194,10 @@ interface FakeLoginOptions {
   limitCheckFails?: boolean
   // A verificação do "Usar Aqui" não responde no prazo.
   verificationMissing?: boolean
+  // Quanto o botão "Usar Aqui" demora para aparecer e ser clicado.
+  useHereDelayMs?: number
+  // Quando a verificação responde, contado do clique em "Usar Aqui".
+  verificationAfterClickMs?: number
   // O botão "Usar Aqui" não aparece.
   useHereMissing?: boolean
   // O aviso continua na tela depois do clique.
@@ -205,6 +209,7 @@ function fakeLoginPage(options: FakeLoginOptions) {
   const calls: string[] = []
   const screens = [...(options.screens ?? [])]
   const next = <T>(list: T[], fallback: T): T => (list.length > 1 ? list.shift() : list[0]) ?? fallback
+  let clickedUseHereAt: number | null = null
   const locator = (selector: string) => {
     const handle = {
       first: () => handle,
@@ -212,6 +217,10 @@ function fakeLoginPage(options: FakeLoginOptions) {
       fill: async (value: string) => { calls.push(`preencher ${selector} ${value === 'Segredo#42' ? '<senha>' : value}`) },
       click: async () => {
         if (options.useHereMissing && /usar aqui/i.test(selector)) throw new Error('sem botão')
+        if (/usar aqui/i.test(selector)) {
+          await new Promise((resolve) => setTimeout(resolve, options.useHereDelayMs ?? 0))
+          clickedUseHereAt = Date.now()
+        }
         calls.push(`clicar ${selector}`)
       },
     }
@@ -222,7 +231,7 @@ function fakeLoginPage(options: FakeLoginOptions) {
     locator,
     getByText: (text: string) => locator(`texto:${text}`),
     getByRole: (role: string, { name }: { name: string | RegExp }) => locator(`papel:${role}:${String(name)}`),
-    waitForResponse: async (predicate: (candidate: unknown) => boolean) => {
+    waitForResponse: async (predicate: (candidate: unknown) => boolean, waitOptions?: { timeout?: number }) => {
       const fakeResponse = (endpoint: string) => ({
         url: () => `https://cnm.invalid/controleNaMaoService/${endpoint}`,
         request: () => ({ method: () => 'POST' }),
@@ -235,9 +244,21 @@ function fakeLoginPage(options: FakeLoginOptions) {
       // A outra espera do login é a da verificação do "Usar Aqui".
       expect(predicate(fakeResponse(CNM_USE_HERE_CHECK_ENDPOINT))).toBe(true)
       calls.push('esperar verificação do Usar Aqui')
-      // A resposta chega depois de um ciclo do relógio, não na hora.
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      if (options.verificationMissing) throw new Error('tempo esgotado')
+      // Como o Playwright: a espera vence no prazo dela, contado de quando foi
+      // armada; a resposta chega um tempo depois do clique, nunca na hora.
+      const armedAt = Date.now()
+      const deadline = armedAt + (waitOptions?.timeout ?? Number.POSITIVE_INFINITY)
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        // Espera que falha de vez (página fechada, por exemplo).
+        if (options.verificationMissing) throw new Error('tempo esgotado')
+        const answersAt = clickedUseHereAt === null
+          ? Number.POSITIVE_INFINITY
+          : clickedUseHereAt + (options.verificationAfterClickMs ?? 0)
+        if (Date.now() >= answersAt && answersAt <= deadline) break
+        if (Date.now() >= deadline) throw new Error('tempo esgotado')
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
       calls.push('verificação respondida')
       return {}
     },
@@ -477,6 +498,34 @@ describe('loginCnm na página', () => {
       expect(onUseHere, scenario.nome).toHaveBeenCalledTimes(1)
       const useHereIndex = calls.findIndex((call) => /^clicar .*usar aqui/i.test(call))
       expect(calls.slice(useHereIndex).some((call) => call.startsWith('ler tela')), scenario.nome).toBe(false)
+    }
+  })
+
+  it('o prazo da verificação conta do clique: botão lento não encurta a espera', async () => {
+    vi.useFakeTimers()
+    try {
+      // Botão leva 9 s e a verificação responde 6 s depois do clique: 15 s
+      // depois de armada a espera, mas dentro dos 10 s contados do clique.
+      const slow = fakeLoginPage({ ...inUseScenarios[0], useHereDelayMs: 9_000, verificationAfterClickMs: 6_000 })
+      const entered = loginCnm(slow.page, config, credentialsForPage, exclusive)
+      const enteredResult = entered.then(() => 'entrou', (error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await enteredResult).toBe('entrou')
+
+      // Verificação que só responde 11 s depois do clique: passou do prazo.
+      const late = fakeLoginPage({ ...inUseScenarios[0], verificationAfterClickMs: 11_000 })
+      const stopped = loginCnm(late.page, config, credentialsForPage, exclusive)
+      const stoppedResult = stopped.then(() => 'entrou', (error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(await stoppedResult).toMatchObject({
+        code: 'usar_aqui_falhou',
+        message: 'O CNM não respondeu à verificação do Usar Aqui dentro do tempo limite.',
+      })
+      // O robô desistiu antes de ler a tela depois do clique.
+      const useHereIndex = late.calls.findIndex((call) => /^clicar .*usar aqui/i.test(call))
+      expect(late.calls.slice(useHereIndex).some((call) => call.startsWith('ler tela'))).toBe(false)
+    } finally {
+      vi.useRealTimers()
     }
   })
 

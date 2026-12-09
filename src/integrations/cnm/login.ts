@@ -254,6 +254,22 @@ async function stopIfUserLimit(page: Page): Promise<void> {
   if (visible) throw userLimitError()
 }
 
+// A promessa ou o valor de reserva, o que vier primeiro; o relógio é desfeito
+// no fim para não segurar o processo.
+async function settleWithin<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), Math.max(0, ms))
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 async function clickUseHere(page: Page): Promise<void> {
   try {
     await page.getByRole('button', { name: CNM_USE_HERE_BUTTON }).first()
@@ -412,17 +428,25 @@ export async function loginCnm(
     await stopIfUserLimit(page)
     // A espera pela verificação nasce antes do clique, para não perder a
     // resposta, e nunca rejeita: o resultado é só "chegou" ou "não chegou".
+    // Ela cobre a espera pelo botão mais o prazo da verificação, que só
+    // começa a contar no clique.
     const verification = page.waitForResponse(
       (candidate) => candidate.url().includes(CNM_USE_HERE_CHECK_ENDPOINT),
-      { timeout: CNM_USE_HERE_WAIT_MS },
+      { timeout: CNM_USE_HERE_WAIT_MS * 2 },
     ).then(() => true, () => false)
     await clickUseHere(page)
+    const clickedAt = Date.now()
     useHereClicks += 1
     options.onUseHere?.()
     await waitInUseNoticeGone(page)
     // Sem a resposta, o robô não sabe se o CNM ainda vai abrir a caixa de
     // limite de usuários: para em vez de seguir.
-    if (!(await verification)) {
+    const answered = await settleWithin(
+      verification,
+      clickedAt + CNM_USE_HERE_WAIT_MS - Date.now(),
+      false,
+    )
+    if (!answered) {
       throw usarAquiError('O CNM não respondeu à verificação do Usar Aqui dentro do tempo limite.')
     }
   }
