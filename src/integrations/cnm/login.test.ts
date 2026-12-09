@@ -1,12 +1,13 @@
 import type { Page } from 'playwright-core'
-import { describe, expect, it } from 'vitest'
-import { CnmSalesParseError } from '../../lib/cnmSalesImport'
+import { describe, expect, it, vi } from 'vitest'
+import { CnmSalesParseError, parseCnmSalesWorkbook } from '../../lib/cnmSalesImport'
 import { CnmCollectorError } from './collector'
 import {
   CNM_DEFAULT_DEVICE_ID,
   CNM_SESSION_IN_USE_TEXT,
   classifyCnmLoginResponse,
   classifyCnmLoginState,
+  guardCnmPublicOutput,
   loginCnm,
   publicCnmFailure,
   readCnmCredentials,
@@ -211,5 +212,90 @@ describe('loginCnm na página', () => {
       code: 'login_recusado',
       message: 'O CNM mostrou um aviso de erro logo depois do login.',
     })
+  })
+})
+
+
+describe('trava da saída pública', () => {
+  function fakeTarget() {
+    const stdout: string[] = []
+    const stderr: string[] = []
+    const consoleLines: string[] = []
+    const record = (...data: unknown[]) => {
+      consoleLines.push(data.map(String).join(' '))
+    }
+    const target = {
+      console: { log: record, info: record, warn: record, error: record, debug: record, trace: record, dir: record, table: record },
+      stdout: { write: ((chunk: unknown) => { stdout.push(String(chunk)); return true }) as NodeJS.WritableStream['write'] },
+      stderr: { write: ((chunk: unknown) => { stderr.push(String(chunk)); return true }) as NodeJS.WritableStream['write'] },
+    }
+    return { target, stdout, stderr, consoleLines }
+  }
+
+  it('só o resumo do robô chega ao log; o que a biblioteca escreve é contado e descartado', async () => {
+    const { target, stdout, stderr, consoleLines } = fakeTarget()
+    const output = guardCnmPublicOutput(target)
+    try {
+      target.console.error('ODS number format may be incorrect: Pão de Fermentação Natural')
+      target.console.log('R$ 4.321,00')
+      target.console.warn('aviso')
+      target.stderr.write('stack com robo@pane.com')
+      const callback = vi.fn()
+      target.stdout.write('linha solta', callback)
+      await Promise.resolve()
+      expect(callback).toHaveBeenCalledTimes(1)
+      output.publish('{"ok":true}')
+    } finally {
+      output.restore()
+    }
+    expect(consoleLines).toEqual([])
+    expect(stderr).toEqual([])
+    expect(stdout).toEqual(['{"ok":true}\n'])
+    expect(output.hiddenWrites()).toBe(5)
+
+    target.console.error('depois de restaurar')
+    expect(consoleLines).toEqual(['depois de restaurar'])
+  })
+
+  it('o leitor de planilha real repete texto do arquivo no console, e a trava o cala', () => {
+    // Planilha ODS plana fictícia com um formato de número que o leitor não
+    // entende: ele escreve a condição, texto do próprio arquivo, no console.
+    const fods = new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2" office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+<office:styles>
+<number:number-style style:name="N1"><number:number number:decimal-places="2"/><style:map style:condition="PRODUTO_FICTICIO_123" style:apply-style-name="N0"/></number:number-style>
+</office:styles>
+<office:body><office:spreadsheet><table:table table:name="Plan1"><table:table-row><table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body>
+</office:document>`)
+    const read = () => {
+      try {
+        parseCnmSalesWorkbook(fods, { cnmLocation: 'Pane Salute', saleDate: '2026-12-01' })
+      } catch {
+        // A planilha fictícia não tem o relatório; só importa o que foi escrito.
+      }
+    }
+    const leaked = (calls: readonly unknown[][]) => calls
+      .some((call) => call.map(String).join(' ').includes('PRODUTO_FICTICIO_123'))
+
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      read()
+      expect(leaked(spy.mock.calls)).toBe(true)
+      spy.mockClear()
+
+      const streams = fakeTarget()
+      const output = guardCnmPublicOutput({ console, stdout: streams.target.stdout, stderr: streams.target.stderr })
+      try {
+        read()
+      } finally {
+        output.restore()
+      }
+      expect(leaked(spy.mock.calls)).toBe(false)
+      expect(output.hiddenWrites()).toBeGreaterThan(0)
+      expect(streams.stdout.join('')).not.toContain('PRODUTO_FICTICIO_123')
+      expect(streams.stderr.join('')).not.toContain('PRODUTO_FICTICIO_123')
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

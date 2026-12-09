@@ -9,6 +9,7 @@ import {
   prepareCnmSalesReport,
 } from '../src/integrations/cnm/collector'
 import {
+  guardCnmPublicOutput,
   launchCnmEphemeralBrowser,
   loginCnm,
   readCnmCredentials,
@@ -23,6 +24,10 @@ import {
 // JC e confere o arquivo. Não grava nada no ERP. O repositório é público, então
 // a saída mostra só etapas e contagens: nenhum valor, produto ou captura de tela.
 
+// Daqui em diante, nada que uma biblioteca escreva no console chega ao log:
+// só o resumo publicado abaixo.
+const output = guardCnmPublicOutput()
+
 interface ProofSummary {
   dia: string
   etapa: string
@@ -32,24 +37,48 @@ interface ProofSummary {
   avisos?: number
   codigo?: string
   mensagem?: string
+  escritasOcultas?: number
 }
 
-// Um resumo final por execução: quem chega primeiro (sucesso, falha ou prazo
-// geral) publica; os outros ficam calados.
+// Um resumo final por execução: quem chega primeiro (sucesso, falha, erro solto
+// ou prazo geral) publica; os outros ficam calados.
 let terminalClaimed = false
+let saleDate = ''
+let stage = 'preparar'
 
 async function publish(summary: ProofSummary): Promise<void> {
   if (terminalClaimed) return
   terminalClaimed = true
-  const text = JSON.stringify(summary, null, 2)
-  console.log(text)
+  const text = JSON.stringify({ ...summary, escritasOcultas: output.hiddenWrites() }, null, 2)
+  output.publish(text)
   const summaryPath = process.env.GITHUB_STEP_SUMMARY
   if (summaryPath) {
     await appendFile(summaryPath, `## Prova CNM, fase 0\n\n\`\`\`json\n${text}\n\`\`\`\n`)
   }
 }
 
-// Prazo geral menor que o do job (10 min): se estourar, ainda sai o resumo.
+function failAndExit(codigo: string, mensagem: string): void {
+  void publish({ dia: saleDate || 'invalido', etapa: stage, ok: false, codigo, mensagem })
+    .catch(() => undefined)
+    .finally(() => process.exit(1))
+}
+
+// Promessa rejeitada sem dono ou exceção fora do fluxo: sem isto o Node
+// imprimiria o erro cru no log público. Depois do resumo publicado, só pode ser
+// sobra do navegador fechado e é ignorada.
+process.on('unhandledRejection', () => {
+  if (!terminalClaimed) {
+    failAndExit('erro_inesperado', 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.')
+  }
+})
+process.on('uncaughtException', () => {
+  if (!terminalClaimed) {
+    failAndExit('erro_inesperado', 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.')
+  }
+})
+
+// Prazo geral menor que o do job (10 min). Encerra o processo mesmo que o
+// resumo já tenha saído e a limpeza do navegador tenha travado.
 const GLOBAL_DEADLINE_MS = 8 * 60_000
 
 function resolveDate(): string {
@@ -62,17 +91,8 @@ async function main(): Promise<void> {
   let credentials: CnmCredentials | null = null
   let session: CnmEphemeralBrowser | null = null
   let downloadDir: string | null = null
-  let saleDate = ''
-  let stage = 'preparar'
   const deadline = setTimeout(() => {
-    if (terminalClaimed) return
-    void publish({
-      dia: saleDate || 'invalido',
-      etapa: stage,
-      ok: false,
-      codigo: 'tempo_esgotado',
-      mensagem: 'A prova passou de 8 minutos e foi encerrada.',
-    }).finally(() => process.exit(1))
+    failAndExit('tempo_esgotado', 'A prova passou de 8 minutos e foi encerrada.')
   }, GLOBAL_DEADLINE_MS)
   deadline.unref()
 
@@ -124,13 +144,13 @@ async function main(): Promise<void> {
     })
     process.exitCode = 1
   } finally {
-    clearTimeout(deadline)
     await session?.browser.close().catch(() => undefined)
     if (downloadDir) await rm(downloadDir, { recursive: true, force: true }).catch(() => undefined)
+    clearTimeout(deadline)
   }
 }
 
 main().catch(() => {
-  console.log('A prova não conseguiu publicar o resumo.')
+  output.publish('A prova não conseguiu publicar o resumo.')
   process.exitCode = 1
 })

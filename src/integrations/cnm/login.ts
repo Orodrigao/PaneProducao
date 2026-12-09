@@ -336,3 +336,68 @@ export function publicCnmFailure(
   }
   return { codigo: code, mensagem: 'Erro do navegador ou do sistema; detalhes omitidos porque a saída é pública.' }
 }
+
+// O log do job também é público, e bibliotecas escrevem no console por conta
+// própria: diante de um arquivo inesperado, o leitor de planilha repete trechos
+// dele ("ODS number format may be incorrect: <texto do arquivo>"). Durante a
+// prova só passa o que o robô publica; o resto é contado e descartado.
+const CNM_CONSOLE_METHODS = [
+  'log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'table',
+] as const
+type CnmConsoleMethod = typeof CNM_CONSOLE_METHODS[number]
+type CnmConsoleFunction = (...data: unknown[]) => void
+
+interface CnmOutputStream {
+  write: NodeJS.WritableStream['write']
+}
+
+export interface CnmOutputTarget {
+  console: Pick<Console, CnmConsoleMethod>
+  stdout: CnmOutputStream
+  stderr: CnmOutputStream
+}
+
+export interface CnmPublicOutput {
+  publish: (text: string) => void
+  hiddenWrites: () => number
+  restore: () => void
+}
+
+export function guardCnmPublicOutput(
+  target: CnmOutputTarget = { console, stdout: process.stdout, stderr: process.stderr },
+): CnmPublicOutput {
+  let hidden = 0
+  const consoleTarget = target.console as unknown as Record<CnmConsoleMethod, CnmConsoleFunction>
+  const originalConsole = CNM_CONSOLE_METHODS.map(
+    (method) => [method, consoleTarget[method]] as const,
+  )
+  const originalStdoutWrite = target.stdout.write
+  const originalStderrWrite = target.stderr.write
+
+  for (const method of CNM_CONSOLE_METHODS) {
+    consoleTarget[method] = () => {
+      hidden += 1
+    }
+  }
+  const swallow = ((...args: unknown[]) => {
+    hidden += 1
+    // Quem passou callback espera a confirmação da escrita; sem ela, trava.
+    const callback = args.find((arg) => typeof arg === 'function')
+    if (callback) queueMicrotask(() => (callback as () => void)())
+    return true
+  }) as CnmOutputStream['write']
+  target.stdout.write = swallow
+  target.stderr.write = swallow
+
+  return {
+    publish: (text) => {
+      originalStdoutWrite.call(target.stdout, text.endsWith('\n') ? text : `${text}\n`)
+    },
+    hiddenWrites: () => hidden,
+    restore: () => {
+      for (const [method, original] of originalConsole) consoleTarget[method] = original
+      target.stdout.write = originalStdoutWrite
+      target.stderr.write = originalStderrWrite
+    },
+  }
+}

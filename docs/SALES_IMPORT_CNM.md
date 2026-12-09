@@ -128,7 +128,9 @@ está sendo vendida, e o faturamento delas não entra no da Pane.
   `scripts/cnm-prova.ts`, que entra no CNM, baixa um dia da JC e confere o XLS
   pelo leitor do ERP. Roda só pelo botão do GitHub e só com a versão
   integrada na `main`: código de branch nunca recebe a senha do CNM, e a
-  senha só chega ao passo que roda o robô. Os segredos `CNM_USER` e
+  senha só chega a dois passos: a conferência dos segredos, antes de baixar
+  qualquer código, e o que roda o robô; a instalação de pacotes não a
+  enxerga. Os segredos `CNM_USER` e
   `CNM_PASS` ficam no ambiente `cnm` do GitHub (Settings → Environments),
   restrito à branch `main`; sem eles, a prova é pulada com aviso. A trava do
   ambiente é o que impede um arquivo alterado numa branch de ler a senha.
@@ -155,7 +157,13 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
 - o repositório é público: a saída da prova mostra só etapas e contagens,
   sem valores, produtos, arquivo baixado ou captura de tela. Mensagem de erro
   só aparece quando foi escrita pelo robô (`publicCnmFailure`); erro do leitor
-  de planilha, que cita produto e faturamento, mostra só o código.
+  de planilha, que cita produto e faturamento, mostra só o código. Bibliotecas
+  que escrevem no console por conta própria (o leitor de planilha repete
+  trechos de arquivo inesperado) ficam mudas durante a prova
+  (`guardCnmPublicOutput`): o log recebe só o resumo, com a contagem dessas
+  escritas em `escritasOcultas`. Erro solto fora do fluxo vira
+  `erro_inesperado`, sem texto, e o prazo geral de 8 minutos encerra o
+  processo mesmo com o navegador travado.
 
 ### Fase 5 — API direta
 
