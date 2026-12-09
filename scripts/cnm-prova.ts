@@ -137,7 +137,8 @@ async function main(): Promise<void> {
   }
 }
 
+// Só chega aqui se a gravação do resumo falhar; o JSON já foi para o log, e o
+// log continua só com ele.
 main().catch(() => {
   process.exitCode = 1
-  void output.publish('A prova não conseguiu publicar o resumo.')
 })

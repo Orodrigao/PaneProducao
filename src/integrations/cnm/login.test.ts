@@ -400,3 +400,41 @@ describe('encerramento da prova', () => {
     }
   })
 })
+
+
+describe('encerramento com o resumo ainda saindo', () => {
+  it('o prazo espera a publicação em andamento em vez de cortar o resumo', async () => {
+    vi.useFakeTimers()
+    try {
+      const exits: number[] = []
+      let finished = false
+      const reporter = createCnmProofReporter({
+        output: {
+          // O log demora 1 s para confirmar a escrita.
+          publish: () => new Promise<void>((resolve) => {
+            setTimeout(() => {
+              finished = true
+              resolve()
+            }, 1_000)
+          }),
+          hiddenWrites: () => 0,
+        },
+        appendSummary: async () => undefined,
+        exit: (code) => {
+          exits.push(code)
+        },
+        setExitCode: () => undefined,
+        graceMs: 10_000,
+      })
+      void reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true })
+      reporter.failAndExit({ dia: '2026-12-08', etapa: 'concluida', ok: false, codigo: 'tempo_esgotado' })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(exits).toEqual([])
+      await vi.advanceTimersByTimeAsync(500)
+      expect(finished).toBe(true)
+      expect(exits).toEqual([1])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

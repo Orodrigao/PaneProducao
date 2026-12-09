@@ -448,20 +448,23 @@ export const CNM_EXIT_GRACE_MS = 10_000
 // Um resumo por execução: quem chega primeiro (sucesso, falha, erro solto ou
 // prazo geral) publica; os outros ficam calados. Erro solto nunca termina com
 // código 0, mesmo depois do resumo de sucesso, e o encerramento forçado não
-// depende de a gravação do resumo terminar.
+// depende de a gravação do resumo terminar. Quem chega depois espera a
+// publicação em andamento, para o encerramento não cortar o resumo no meio.
 export function createCnmProofReporter(deps: CnmProofReporterDeps): CnmProofReporter {
-  let claimed = false
+  let firstPublication: Promise<void> | null = null
 
-  async function publish(summary: CnmProofSummary): Promise<void> {
-    if (claimed) return
-    claimed = true
+  function publish(summary: CnmProofSummary): Promise<void> {
+    if (firstPublication) return firstPublication
     const text = JSON.stringify(
       { ...summary, escritasOcultas: deps.output.hiddenWrites() },
       null,
       2,
     )
-    await deps.output.publish(text)
-    await deps.appendSummary(`## Prova CNM, fase 0\n\n\`\`\`json\n${text}\n\`\`\`\n`)
+    firstPublication = (async () => {
+      await deps.output.publish(text)
+      await deps.appendSummary(`## Prova CNM, fase 0\n\n\`\`\`json\n${text}\n\`\`\`\n`)
+    })()
+    return firstPublication
   }
 
   function failAndExit(summary: CnmProofSummary): void {
@@ -474,7 +477,7 @@ export function createCnmProofReporter(deps: CnmProofReporterDeps): CnmProofRepo
   }
 
   function unexpected(summary: CnmProofSummary): void {
-    if (claimed) {
+    if (firstPublication) {
       deps.setExitCode(1)
       return
     }
