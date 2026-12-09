@@ -10,9 +10,12 @@ import {
 } from './collector'
 import {
   CnmCollectorError,
+  type CnmClickDiagnosis,
+  type CnmLayer,
   type CnmSignal,
   type CnmStep,
 } from './errors'
+import { sanitizeCnmClickDiagnosis } from './screenDiagnosis'
 
 // Login do CNM por usuário e senha, sem perfil de Chrome salvo: cada execução
 // do robô abre um navegador limpo e entra de novo. Usuário e senha chegam só
@@ -598,6 +601,7 @@ const CNM_SAFE_MESSAGE_CODES: ReadonlySet<string> = new Set([
   'sessao_expirada',
   'relatorio_indisponivel',
   'filtro_divergente',
+  'clique_recusado',
 ])
 
 // Mensagem que pode ir para a saída pública da prova. Erro do leitor de
@@ -608,6 +612,8 @@ export interface CnmPublicFailure {
   mensagem: string
   // Subpasso exato em que o robô parou, quando ele sabe.
   passo?: CnmStep
+  // Retrato da tela quando a parada foi num clique do relatório.
+  clique?: CnmClickDiagnosis
 }
 
 export function publicCnmFailure(
@@ -618,13 +624,16 @@ export function publicCnmFailure(
     ? (error as { code: string }).code
     : 'erro_desconhecido'
   const step = error instanceof CnmCollectorError && error.step ? { passo: error.step } : {}
+  // O retrato passa de novo pelo vocabulário antes de ir para a saída.
+  const screen = error instanceof CnmCollectorError ? sanitizeCnmClickDiagnosis(error.clique) : undefined
+  const click = screen ? { clique: screen } : {}
 
   if (error instanceof CnmCollectorError && CNM_SAFE_MESSAGE_CODES.has(code)) {
     const firstLine = redactCnmSecrets(error.message, credentials).split('\n')[0] ?? ''
-    return { codigo: code, mensagem: firstLine.slice(0, 300), ...step }
+    return { codigo: code, mensagem: firstLine.slice(0, 300), ...step, ...click }
   }
   if (error instanceof CnmCollectorError) {
-    return { codigo: code, mensagem: 'Falha do robô; detalhes omitidos porque a saída é pública.', ...step }
+    return { codigo: code, mensagem: 'Falha do robô; detalhes omitidos porque a saída é pública.', ...step, ...click }
   }
   if (code !== 'erro_desconhecido') {
     return { codigo: code, mensagem: 'O leitor do ERP recusou o arquivo; detalhes omitidos porque a saída é pública.' }
@@ -725,6 +734,10 @@ export interface CnmProofSummary {
   passo?: CnmStep
   // Caminhos que o robô tomou sem falhar, de vocabulário fixo (CnmSignal).
   sinais?: CnmSignal[]
+  // Camadas abertas por cima do relatório ao chegar nele e depois da recarga.
+  camadas?: { chegada?: CnmLayer[], recarga?: CnmLayer[] }
+  // Retrato da tela quando a parada foi num clique do relatório.
+  clique?: CnmClickDiagnosis
   // Se o robô clicou em "Usar Aqui" no aviso de usuário já autenticado.
   usarAquiClicado: boolean
   // Se o robô clicou em "Sair" e o CNM mandou o pedido de saída.

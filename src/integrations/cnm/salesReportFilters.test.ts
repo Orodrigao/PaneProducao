@@ -5,6 +5,7 @@ import {
   applyCnmSalesFilters,
   checkCnmReportRequest,
   CNM_APPLY_UNLOCK_ATTEMPTS,
+  CNM_CLICK_UNREAD_MESSAGE,
   CNM_ENDPOINTS,
 } from './salesReportFilters'
 
@@ -61,7 +62,24 @@ interface FakeFilterOptions {
   scriptClickFails?: boolean
   // O CNM não manda o pedido do relatório depois do clique.
   requestNeverSent?: boolean
+  // Camada do CNM por cima do botão "Filtros" (recebe o clique no lugar dele),
+  // a partir da abertura de número coverAfterOpens (0 = desde o começo).
+  filtersCover?: string
+  coverAfterOpens?: number
+  // O clique em "Filtros" é aceito, mas o painel não abre.
+  panelNeverOpens?: boolean
+  // O botão "Filtros" não existe na tela.
+  filtersButtonMissing?: boolean
+  // Camada por cima da lista "Exibir por".
+  groupingCover?: string
+  // A página não deixa ler a tela (contexto destruído, por exemplo).
+  screenUnreadable?: boolean
 }
+
+// Erro que o Playwright dá quando outra coisa recebe o clique; cita a tela.
+const interceptError = () => new Error(
+  'locator.click: Timeout 5000ms exceeded.\n<div class="modal fade in">Telefone (51) 9</div> intercepts pointer events',
+)
 
 type Filter = { hasText?: RegExp, hasNotText?: RegExp }
 
@@ -76,6 +94,14 @@ function fakeFilterPage(options: FakeFilterOptions = {}) {
   let lockedLeft = options.applyLockedChecks ?? 0
   let panelOpen = false
   let applied = false
+  let opens = 0
+  const filtersCovered = () => Boolean(options.filtersCover) && opens >= (options.coverAfterOpens ?? 0)
+  // Camada no centro do alvo, pelo seletor do alvo.
+  const coverOf = (selector: string): string | undefined => {
+    if (selector.includes('button[title="Filtros"]')) return filtersCovered() ? options.filtersCover : undefined
+    if (selector.includes('#cbTipoAgrupamento_chosen a.chosen-single')) return options.groupingCover
+    return undefined
+  }
 
   const matches = (label: string, filter?: Filter) =>
     (!filter?.hasText || filter.hasText.test(label))
@@ -87,6 +113,12 @@ function fakeFilterPage(options: FakeFilterOptions = {}) {
       locator: (sub: string) => locator(`${selector} ${sub}`, filter),
       filter: (next: Filter) => locator(selector, next),
       fill: async (value: string) => { calls.push(`preencher ${selector} ${value}`) },
+      elementHandle: async () => {
+        if (options.filtersButtonMissing && selector.includes('button[title="Filtros"]')) {
+          throw new Error('locator.elementHandle: Timeout 1000ms exceeded')
+        }
+        return { selector, dispose: async () => undefined }
+      },
       count: async () => {
         if (selector.endsWith('li.search-choice')) {
           return marked.filter((label) => matches(label, filter)).length
@@ -110,9 +142,13 @@ function fakeFilterPage(options: FakeFilterOptions = {}) {
           panelOpen = false
           calls.push('fechar Filtros')
         } else if (selector.includes('button[title="Filtros"]')) {
-          panelOpen = true
+          if (options.filtersButtonMissing) throw new Error('locator.click: Timeout 5000ms exceeded')
+          if (coverOf(selector)) throw interceptError()
+          opens += 1
+          panelOpen = !options.panelNeverOpens
           calls.push('abrir Filtros')
         } else if (selector.includes('#cbTipoAgrupamento_chosen a.chosen-single')) {
+          if (coverOf(selector)) throw interceptError()
           calls.push('abrir Exibir por')
         } else if (selector.includes('#cbTipoAgrupamento_chosen .chosen-results')) {
           const label = ['Venda', 'Produto', 'Cliente'].find((option) => matches(option, filter))
@@ -152,6 +188,25 @@ function fakeFilterPage(options: FakeFilterOptions = {}) {
   const page = {
     locator,
     evaluate: async (_fn: unknown, arg: unknown) => {
+      if (arg && typeof arg === 'object' && 'layers' in arg) {
+        // Retrato da tela: o que está no centro do alvo do clique.
+        const element = (arg as unknown as { element: { selector: string } | null }).element
+        const cover = element ? coverOf(element.selector) : undefined
+        calls.push(`retrato da tela ${element?.selector ?? 'sem alvo'}`)
+        if (options.screenUnreadable) throw new Error('page.evaluate: Execution context was destroyed')
+        return {
+          route: true,
+          panel: true,
+          panelWidth: panelOpen ? 300 : 0,
+          target: element ? 'visivel' : 'ausente',
+          centerInViewport: true,
+          hitFound: true,
+          hitSelf: !cover,
+          // O fundo escuro fica fora da janela; as janelas ficam dentro de .modal.
+          hitLayers: !cover ? [] : cover === 'fundo_modal' ? [cover] : [cover, 'janela_modal'],
+          layers: cover ? [...new Set([cover, 'janela_modal', 'fundo_modal'])] : [],
+        }
+      }
       if (arg === '#cbTipoAgrupamento') return grouping
       if (arg === '#cbLocaisFiltroRelatorioFluxoVendas') return [...marked]
       calls.push('conferir período')
@@ -302,6 +357,86 @@ describe('filtros do relatório pela tela', () => {
       expect(steps.at(-1)).toBe(step)
       expect(failure.message).not.toMatch(/tempo esgotado|ausente|inesperad/)
     }
+  })
+
+  it('camada por cima do botão Filtros: para em abrir_filtros com clique recusado e o retrato da tela', async () => {
+    const failure = await failureOf({ filtersCover: 'janela_dados_contato' })
+    expect(failure).toMatchObject({
+      code: 'clique_recusado',
+      step: 'abrir_filtros',
+      message: 'O CNM não deixou o robô clicar no botão Filtros.',
+      clique: {
+        telaRelatorio: true,
+        botao: 'visivel',
+        noCentro: 'janela_dados_contato',
+        camadas: ['janela_dados_contato', 'janela_modal', 'fundo_modal'],
+        painelLargura: 0,
+      },
+    })
+    // O texto do Playwright cita a tela do CNM: não vai para a mensagem.
+    expect(failure.message).not.toMatch(/intercepts|Telefone|Timeout/)
+  })
+
+  it('clique em Filtros aceito e painel que não abre: outra parada, com o retrato', async () => {
+    const failure = await failureOf({ panelNeverOpens: true })
+    expect(failure).toMatchObject({
+      code: 'relatorio_indisponivel',
+      step: 'abrir_filtros',
+      message: 'O robô clicou em Filtros, mas o painel do CNM não abriu.',
+      clique: { botao: 'visivel', noCentro: 'proprio_botao', painelLargura: 0, camadas: [] },
+    })
+  })
+
+  it('botão Filtros ausente: para em abrir_filtros dizendo que ele não apareceu', async () => {
+    const failure = await failureOf({ filtersButtonMissing: true })
+    expect(failure).toMatchObject({
+      code: 'relatorio_indisponivel',
+      step: 'abrir_filtros',
+      message: 'O botão Filtros não apareceu na tela do relatório do CNM.',
+      clique: { botao: 'ausente', noCentro: 'nada' },
+    })
+  })
+
+  it('camada que aparece ao reabrir Filtros no Aplicar para em aplicar, não em abrir_filtros', async () => {
+    const failure = await failureOf({ applyLockedChecks: 1, filtersCover: 'fundo_modal', coverAfterOpens: 1 })
+    expect(failure).toMatchObject({
+      code: 'clique_recusado',
+      step: 'aplicar',
+      clique: { noCentro: 'fundo_modal' },
+    })
+  })
+
+  it('camada por cima da lista Exibir por: para em exibir_por com o retrato', async () => {
+    const failure = await failureOf({ groupingCover: 'aviso_sweetalert' })
+    expect(failure).toMatchObject({
+      code: 'clique_recusado',
+      step: 'exibir_por',
+      clique: { noCentro: 'aviso_sweetalert' },
+    })
+  })
+
+  it('sem nada por cima, nenhum retrato é tirado', async () => {
+    const { page, calls } = fakeFilterPage()
+    await applyCnmSalesFilters(page, input)
+    expect(calls.filter((call) => call.startsWith('retrato da tela'))).toEqual([])
+  })
+
+  it('retrato do botão Filtros olha o mesmo botão visível que recebeu o clique', async () => {
+    const { page, calls } = fakeFilterPage({ filtersCover: 'janela_dados_contato' })
+    await applyCnmSalesFilters(page, input).catch(() => undefined)
+    expect(calls.filter((call) => call.startsWith('retrato da tela'))).toEqual([
+      'retrato da tela button[title="Filtros"]:visible',
+    ])
+  })
+
+  it('clique que falha sem retrato da tela não afirma causa', async () => {
+    const failure = await failureOf({ filtersCover: 'janela_dados_contato', screenUnreadable: true })
+    expect(failure).toMatchObject({
+      code: 'relatorio_indisponivel',
+      step: 'abrir_filtros',
+      message: CNM_CLICK_UNREAD_MESSAGE,
+    })
+    expect(failure.clique).toBeUndefined()
   })
 
   it('pedido com filtro diferente do escolhido para antes do XLS', async () => {

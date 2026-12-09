@@ -13,6 +13,7 @@ import {
   decideExistingFile,
   downloadAndValidateCnmSalesReport,
   parseCnmDownloadArgs,
+  reloadCnmSalesReport,
   toCnmDate,
 } from './collector'
 
@@ -183,6 +184,57 @@ describe('coletor CNM', () => {
       expect(await readdir(config.downloadDir)).toEqual([])
     } finally {
       await rm(workspace, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('recarga do relatório depois do login', () => {
+  const config = createCnmCollectorConfig({ CNM_TIMEOUT_MS: '5000' }, process.platform === 'win32' ? 'C:/repo' : '/repo')
+
+  // Página que recarrega e responde onde parou: relatório, login ou nada.
+  function reloadPage(landing: 'relatorio' | 'login' | 'nada', reloadFails = false) {
+    const calls: string[] = []
+    const page = {
+      reload: async () => {
+        calls.push('recarregar')
+        if (reloadFails) throw new Error('page.reload: net::ERR_CONNECTION_RESET at https://app2.controlenamao.com.br/')
+      },
+      goto: async () => { calls.push('trocar endereço') },
+      waitForFunction: async (_fn: unknown, arg: Record<string, unknown>) => {
+        calls.push('esperar tela')
+        expect(arg).toEqual({ dateSelector: 'input[ng-model="vm.dataInicio"]', route: '/relatorio/venda' })
+        if (landing === 'nada') throw new Error('page.waitForFunction: Timeout 5000ms exceeded.')
+        return { jsonValue: async () => landing }
+      },
+    } as unknown as Page
+    return { page, calls }
+  }
+
+  it('recarrega a página de verdade e segue quando o relatório volta', async () => {
+    const { page, calls } = reloadPage('relatorio')
+    await reloadCnmSalesReport(page, config)
+    expect(calls).toEqual(['recarregar', 'esperar tela'])
+  })
+
+  it('sessão que não sobrevive à recarga para com código claro', async () => {
+    const { page } = reloadPage('login')
+    await expect(reloadCnmSalesReport(page, config)).rejects.toMatchObject({
+      code: 'sessao_expirada',
+      step: 'recarregar_relatorio',
+      message: 'O CNM voltou para a tela de login quando o robô recarregou o relatório.',
+    })
+  })
+
+  it('relatório que não volta ou recarga que falha param no passo da recarga, sem texto do navegador', async () => {
+    for (const [landing, fails] of [['nada', false], ['relatorio', true]] as const) {
+      const { page } = reloadPage(landing, fails)
+      const failure = await reloadCnmSalesReport(page, config).then(
+        () => null,
+        (error: unknown) => error as CnmCollectorError,
+      )
+      expect(failure).toBeInstanceOf(CnmCollectorError)
+      expect(failure).toMatchObject({ code: 'relatorio_indisponivel', step: 'recarregar_relatorio' })
+      expect(failure?.message).not.toMatch(/Timeout|ERR_|controlenamao/)
     }
   })
 })
