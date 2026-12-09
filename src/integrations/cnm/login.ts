@@ -20,13 +20,46 @@ export const CNM_LOGIN_SELECTORS = {
 } as const
 
 // O CNM identifica o "aparelho" por um número aleatório guardado no navegador.
-// Navegador limpo a cada execução geraria um aparelho novo por dia; um número
-// fixo faz o robô ser sempre o mesmo aparelho.
+// O robô grava um número fixo, mas a tela de login do CNM limpa o armazenamento
+// do navegador quando abre e sorteia outro: na prática cada login é um aparelho
+// novo, e por isso o aviso "Usuário já autenticado" aparece em todo login.
 export const CNM_DEVICE_STORAGE_KEY = 'sessao_usuario_cnm'
 export const CNM_DEFAULT_DEVICE_ID = '734519'
 
 export const CNM_SESSION_IN_USE_TEXT = 'Usuário já autenticado'
 export const CNM_LOGIN_ENDPOINT = 'Usuario/login'
+
+// Caixa de aviso do CNM (SweetAlert 1, no JavaScript público da tela de login):
+// "Usar Aqui" confirma, "Cancelar" desiste. Confirmar finaliza a outra conexão
+// do mesmo usuário, por isso só vale com usuário exclusivo do robô.
+export const CNM_USE_HERE_BUTTON = /^\s*usar aqui\s*$/i
+export const CNM_IN_USE_CANCEL_SELECTOR = '.sweet-alert button.cancel'
+
+// Caixa que o CNM abre quando a empresa atingiu o limite de usuários
+// conectados: oferece desconectar outras pessoas. O robô nunca mexe nela.
+export const CNM_USER_LIMIT_SELECTOR = '#desconectarUsuariosTitle'
+
+// "Sair" do menu do usuário (mactrl.logout() no cabeçalho do CNM) e o pedido
+// que ele manda ao servidor.
+export const CNM_LOGOUT_SELECTOR = '[data-ng-click$="logout()"]'
+export const CNM_LOGOUT_ENDPOINT = 'Usuario/deslogarUsuario'
+
+// Espera pelo botão "Usar Aqui" e pelo fim do aviso depois do clique.
+export const CNM_USE_HERE_WAIT_MS = 10_000
+// Um clique por execução: com usuário exclusivo, derruba no máximo uma sessão
+// do próprio robô. Se o aviso voltar, o robô desiste.
+export const CNM_MAX_USE_HERE_CLICKS = 1
+// Teto do "Sair": melhor esforço, nunca segura a prova.
+export const CNM_LOGOUT_TIMEOUT_MS = 15_000
+
+// Marcação explícita, só no passo do robô no workflow, de que o usuário do CNM
+// é exclusivo dele. Sem ela o robô não clica em "Usar Aqui": proteção para
+// quem um dia apontar o robô para um login compartilhado.
+export function readCnmExclusiveUser(
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return environment.CNM_USUARIO_EXCLUSIVO?.trim().toLowerCase() === 'sim'
+}
 
 // O servidor do CNM responde ao login com { tipo, mensagem }; "danger" é recusa
 // (ex.: "Nome do usuário ou senha incorreto"). Qualquer outro formato segue
@@ -97,16 +130,22 @@ export function yesterdayInSaoPaulo(now: Date = new Date()): string {
 export type CnmLoginOutcome =
   | { kind: 'ok' }
   | { kind: 'em_uso' }
+  | { kind: 'limite' }
   | { kind: 'erro'; message: string }
 
-// Decide o resultado do login a partir do que a tela mostra. Separado da
-// página para ser testado sem navegador.
-export function classifyCnmLoginState(state: {
+export interface CnmLoginScreenState {
   bodyText: string
   loginFieldVisible: boolean
   hash: string
   dangerMessage: string | null
-}): CnmLoginOutcome | null {
+  userLimitVisible: boolean
+}
+
+// Decide o resultado do login a partir do que a tela mostra. Separado da
+// página para ser testado sem navegador. A caixa de limite de usuários vence
+// tudo: é a única em que um clique errado desconectaria outras pessoas.
+export function classifyCnmLoginState(state: CnmLoginScreenState): CnmLoginOutcome | null {
+  if (state.userLimitVisible) return { kind: 'limite' }
   if (state.bodyText.includes(CNM_SESSION_IN_USE_TEXT)) return { kind: 'em_uso' }
   if (state.dangerMessage?.trim()) {
     return { kind: 'erro', message: state.dangerMessage.trim().slice(0, 200) }
@@ -158,26 +197,60 @@ export async function launchCnmEphemeralBrowser(
 }
 
 // A resposta do login que fala de outro aparelho conta como "em uso", nunca
-// como senha errada: assim o robô cancela o aviso em vez de só desistir.
+// como senha errada: o robô trata o aviso em vez de só desistir.
 const CNM_IN_USE_RESPONSE = /já autenticad|outro dispositivo|outro aparelho/i
 
 async function cancelSessionInUse(page: Page): Promise<void> {
-  // Só o botão "Cancelar" da caixa de aviso do CNM; "Usar Aqui" derrubaria
-  // quem está usando o sistema e nunca é clicado.
-  await page.locator('.sweet-alert button.cancel').first().click({ timeout: 5_000 })
+  // Sem a marcação de usuário exclusivo, só o "Cancelar" da caixa de aviso:
+  // "Usar Aqui" derrubaria quem estiver usando o mesmo login.
+  await page.locator(CNM_IN_USE_CANCEL_SELECTOR).first().click({ timeout: 5_000 })
     .catch(() => undefined)
 }
 
 function sessionInUseError(): CnmCollectorError {
   return new CnmCollectorError(
     'usuario_em_uso',
-    'O usuário do robô está conectado em outro aparelho. O robô não derruba a outra conexão; use um usuário exclusivo para ele.',
+    'O CNM avisou que o usuário do robô já está conectado. Sem a marcação de usuário exclusivo (CNM_USUARIO_EXCLUSIVO=sim), o robô não clica em Usar Aqui.',
   )
 }
 
-async function readLoginScreenState(page: Page, timeoutMs: number) {
+function usarAquiError(message: string): CnmCollectorError {
+  return new CnmCollectorError('usar_aqui_falhou', message)
+}
+
+function userLimitError(): CnmCollectorError {
+  return new CnmCollectorError(
+    'limite_usuarios',
+    'O CNM atingiu o limite de usuários conectados da empresa e ofereceu desconectar outras pessoas; o robô não desconecta ninguém.',
+  )
+}
+
+async function clickUseHere(page: Page): Promise<void> {
+  try {
+    await page.getByRole('button', { name: CNM_USE_HERE_BUTTON }).first()
+      .click({ timeout: CNM_USE_HERE_WAIT_MS })
+  } catch {
+    throw usarAquiError('O CNM avisou que o usuário já está conectado, mas o botão Usar Aqui não apareceu.')
+  }
+}
+
+// A caixa leva um instante para sumir depois do clique; sem esta espera, a
+// leitura seguinte da tela veria o mesmo aviso e o contaria duas vezes.
+async function waitInUseNoticeGone(page: Page): Promise<void> {
+  try {
+    await page.waitForFunction(
+      (inUseText) => !(document.body?.innerText ?? '').includes(inUseText),
+      CNM_SESSION_IN_USE_TEXT,
+      { timeout: CNM_USE_HERE_WAIT_MS, polling: 250 },
+    )
+  } catch {
+    throw usarAquiError('O aviso de usuário já autenticado continuou na tela depois do Usar Aqui.')
+  }
+}
+
+async function readLoginScreenState(page: Page, timeoutMs: number): Promise<CnmLoginScreenState> {
   const handle = await page.waitForFunction(
-    ({ inUseText }) => {
+    ({ inUseText, userLimitSelector }) => {
       const loginFieldVisible = Array.from(document.querySelectorAll('#emailLogin'))
         .some((field) => (field as HTMLElement).offsetParent !== null)
       // Só aviso vermelho visível: a página guarda modelos ocultos com a classe.
@@ -185,19 +258,23 @@ async function readLoginScreenState(page: Page, timeoutMs: number) {
       const danger = Array.from(document.querySelectorAll('.alert-danger'))
         .find((alert) => alert.getClientRects().length > 0
           && Boolean(alert.textContent?.trim()))
+      const userLimitVisible = Array.from(document.querySelectorAll(userLimitSelector))
+        .some((title) => title.getClientRects().length > 0)
       const bodyText = document.body?.innerText ?? ''
       const state = {
         bodyText: bodyText.includes(inUseText) ? inUseText : '',
         loginFieldVisible,
         hash: window.location.hash,
         dangerMessage: danger?.textContent ?? null,
+        userLimitVisible,
       }
+      if (state.userLimitVisible) return state
       if (state.bodyText) return state
       if (state.dangerMessage?.trim()) return state
       if (!state.loginFieldVisible && !state.hash.includes('/login')) return state
       return false
     },
-    { inUseText: CNM_SESSION_IN_USE_TEXT },
+    { inUseText: CNM_SESSION_IN_USE_TEXT, userLimitSelector: CNM_USER_LIMIT_SELECTOR },
     { timeout: timeoutMs, polling: 500 },
   )
   const state = await handle.jsonValue()
@@ -209,10 +286,49 @@ async function readLoginScreenState(page: Page, timeoutMs: number) {
 // rota: sem essa espera, o robô seguiria com a caixa de aviso por cima.
 export const CNM_LATE_IN_USE_WAIT_MS = 3_000
 
+// Lê a tela até um desfecho. Saída da tela de login conta como entrada só se o
+// aviso não chegar atrasado.
+async function readLoginOutcome(
+  page: Page,
+  config: CnmCollectorConfig,
+  afterUseHere: boolean,
+): Promise<CnmLoginOutcome> {
+  let outcome: CnmLoginOutcome
+  try {
+    outcome = classifyCnmLoginState(await readLoginScreenState(page, config.timeoutMs))
+      ?? { kind: 'erro', message: 'Estado desconhecido.' }
+  } catch {
+    if (afterUseHere) {
+      throw usarAquiError('O CNM não confirmou a entrada dentro do tempo limite depois do Usar Aqui.')
+    }
+    throw new CnmCollectorError(
+      'login_recusado',
+      'O CNM não confirmou o login dentro do tempo limite.',
+    )
+  }
+  if (outcome.kind !== 'ok') return outcome
+
+  await page.waitForTimeout(CNM_LATE_IN_USE_WAIT_MS)
+  const lateInUse = await page.evaluate(
+    (inUseText) => (document.body?.innerText ?? '').includes(inUseText),
+    CNM_SESSION_IN_USE_TEXT,
+  ).catch(() => false)
+  return lateInUse ? { kind: 'em_uso' } : outcome
+}
+
+export interface CnmLoginOptions {
+  // Marcação de usuário exclusivo do robô (readCnmExclusiveUser). Só com ela o
+  // robô clica em "Usar Aqui"; sem ela cancela o aviso e para.
+  exclusiveUser: boolean
+  // Avisada logo depois do clique em "Usar Aqui", mesmo que o login falhe depois.
+  onUseHere?: () => void
+}
+
 export async function loginCnm(
   page: Page,
   config: CnmCollectorConfig,
   credentials: CnmCredentials,
+  options: CnmLoginOptions = { exclusiveUser: false },
 ): Promise<void> {
   await page.goto(`${CNM_BASE_URL}#!/login`, {
     waitUntil: 'domcontentloaded',
@@ -254,51 +370,88 @@ export async function loginCnm(
     )
   }
 
-  const refused = classifyCnmLoginResponse(responseBody)
-  if (refused?.kind === 'erro') {
-    if (CNM_IN_USE_RESPONSE.test(refused.message)) {
+  let useHereClicks = 0
+  // O CNM mostra o aviso em todo login (ver CNM_DEVICE_STORAGE_KEY). Com
+  // usuário exclusivo, "Usar Aqui" só finaliza outra sessão do próprio robô.
+  const answerInUseNotice = async (): Promise<void> => {
+    if (!options.exclusiveUser) {
       await cancelSessionInUse(page)
       throw sessionInUseError()
     }
-    // Texto fixo: a resposta do servidor pode citar dados da conta, e a saída
-    // da prova é pública.
-    throw new CnmCollectorError(
-      'login_recusado',
-      'O CNM recusou o usuário ou a senha do robô.',
-    )
+    if (useHereClicks >= CNM_MAX_USE_HERE_CLICKS) {
+      throw usarAquiError('O aviso de usuário já autenticado voltou depois do Usar Aqui.')
+    }
+    await clickUseHere(page)
+    useHereClicks += 1
+    options.onUseHere?.()
+    await waitInUseNoticeGone(page)
   }
 
-  let outcome: CnmLoginOutcome
-  try {
-    outcome = classifyCnmLoginState(await readLoginScreenState(page, config.timeoutMs))
-      ?? { kind: 'erro', message: 'Estado desconhecido.' }
-  } catch {
-    throw new CnmCollectorError(
-      'login_recusado',
-      'O CNM não confirmou o login dentro do tempo limite.',
-    )
+  const refused = classifyCnmLoginResponse(responseBody)
+  if (refused?.kind === 'erro') {
+    if (!CNM_IN_USE_RESPONSE.test(refused.message)) {
+      // Texto fixo: a resposta do servidor pode citar dados da conta, e a saída
+      // da prova é pública.
+      throw new CnmCollectorError(
+        'login_recusado',
+        'O CNM recusou o usuário ou a senha do robô.',
+      )
+    }
+    await answerInUseNotice()
   }
 
-  if (outcome.kind === 'ok') {
-    await page.waitForTimeout(CNM_LATE_IN_USE_WAIT_MS)
-    const lateInUse = await page.evaluate(
-      (inUseText) => (document.body?.innerText ?? '').includes(inUseText),
-      CNM_SESSION_IN_USE_TEXT,
-    ).catch(() => false)
-    if (lateInUse) outcome = { kind: 'em_uso' }
-  }
-
-  if (outcome.kind === 'em_uso') {
-    await cancelSessionInUse(page)
-    throw sessionInUseError()
-  }
-  if (outcome.kind === 'erro') {
+  for (;;) {
+    const outcome = await readLoginOutcome(page, config, useHereClicks > 0)
+    if (outcome.kind === 'ok') return
+    if (outcome.kind === 'em_uso') {
+      await answerInUseNotice()
+      continue
+    }
+    if (outcome.kind === 'limite') throw userLimitError()
     // O texto do aviso da tela não é mostrado: pode ser qualquer coisa do
     // sistema, e a saída da prova é pública.
+    if (useHereClicks > 0) {
+      throw usarAquiError('O CNM mostrou um aviso de erro depois do Usar Aqui.')
+    }
     throw new CnmCollectorError(
       'login_recusado',
       'O CNM mostrou um aviso de erro logo depois do login.',
     )
+  }
+}
+
+// "Sair" do menu do usuário, para o CNM encerrar a sessão do robô. Melhor
+// esforço: nunca lança erro e nunca passa do prazo. Responde true quando o
+// robô clicou em Sair e o CNM mandou o pedido de saída ao servidor.
+export async function logoutCnm(
+  page: Page,
+  timeoutMs: number = CNM_LOGOUT_TIMEOUT_MS,
+): Promise<boolean> {
+  if (timeoutMs <= 0) return false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs)
+  })
+  const attempt = (async () => {
+    const requestSent = page.waitForRequest(
+      (request) => request.url().includes(CNM_LOGOUT_ENDPOINT),
+      { timeout: timeoutMs },
+    ).then(() => true, () => false)
+    // O link fica num menu fechado; o clique pelo próprio elemento dispara o
+    // "Sair" do CNM mesmo assim. Ele recarrega a página, então o clique sai
+    // depois que esta função volta, para a recarga não a interromper.
+    const found = await page.evaluate((selector) => {
+      const link = document.querySelector<HTMLElement>(selector)
+      if (!link) return false
+      setTimeout(() => link.click(), 0)
+      return true
+    }, CNM_LOGOUT_SELECTOR).catch(() => false)
+    return found ? requestSent : false
+  })().catch(() => false)
+  try {
+    return await Promise.race([attempt, deadline])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -309,6 +462,8 @@ const CNM_SAFE_MESSAGE_CODES: ReadonlySet<string> = new Set([
   'login_indisponivel',
   'login_recusado',
   'usuario_em_uso',
+  'usar_aqui_falhou',
+  'limite_usuarios',
   'sessao_expirada',
   'relatorio_indisponivel',
 ])
@@ -426,6 +581,10 @@ export interface CnmProofSummary {
   avisos?: number
   codigo?: string
   mensagem?: string
+  // Se o robô clicou em "Usar Aqui" no aviso de usuário já autenticado.
+  usarAquiClicado: boolean
+  // Se o robô clicou em "Sair" e o CNM mandou o pedido de saída.
+  sairClicado: boolean
 }
 
 export interface CnmProofReporterDeps {

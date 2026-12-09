@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { readCnmExclusiveUser } from './login'
 
 const WORKFLOW = readFileSync('.github/workflows/cnm-prova.yml', 'utf8').replace(/\r\n/g, '\n')
 
@@ -75,5 +76,15 @@ describe('workflow da prova CNM', () => {
     const installStep = WORKFLOW.slice(WORKFLOW.indexOf('- name: Instalar dependencias'))
       .split('\n      - ')[0]
     expect(installStep).not.toMatch(/CNM_/)
+  })
+
+  it('marcação de usuário exclusivo só no passo que roda o robô, com o valor que o robô aceita', () => {
+    expect(WORKFLOW.match(/CNM_USUARIO_EXCLUSIVO:/g)).toHaveLength(1)
+    const robotStep = WORKFLOW.slice(WORKFLOW.indexOf('- name: Entrar no CNM e conferir o XLS'))
+      .split('\n      - ')[0]
+    const value = /\n {10}CNM_USUARIO_EXCLUSIVO: "([^"]*)"\n/.exec(robotStep)?.[1]
+    expect(value).toBeDefined()
+    expect(readCnmExclusiveUser({ CNM_USUARIO_EXCLUSIVO: value })).toBe(true)
+    expect(robotStep).toContain('run: npx tsx scripts/cnm-prova.ts')
   })
 })

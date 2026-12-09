@@ -147,13 +147,35 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
 - campos `#emailLogin` e `#senhaLogin`; o Enter não envia, o robô clica em
   "Entrar" e lê a resposta de `Usuario/login` (`tipo: "danger"` é recusa,
   reportada com texto fixo, sem repetir o que o servidor escreveu);
-- o CNM avisa "Usuário já autenticado" quando o mesmo usuário está em outro
-  aparelho e oferece "Usar Aqui", que derruba a outra conexão. O robô nunca
-  clica: cancela e falha com `usuario_em_uso`. Por isso o robô precisa de um
-  usuário exclusivo no CNM;
-- o navegador é limpo a cada execução, mas o número de aparelho que o CNM
-  guarda no navegador (`sessao_usuario_cnm`) é fixo (`CNM_DISPOSITIVO`,
-  padrão no código), para o robô ser sempre o mesmo aparelho;
+- o aviso "Usuário já autenticado... clicando em USAR AQUI a outra conexão
+  será finalizada" aparece em **todo** login do CNM, mesmo sem ninguém mais
+  conectado (teste do Rodrigo em 2026-12-09). Não é sinal de conflito: faz
+  parte do fluxo normal. Pelo JavaScript público da tela de login, o CNM
+  compara o número de aparelho guardado no navegador (`sessao_usuario_cnm`)
+  com o da última sessão do usuário, e a própria tela de login limpa o
+  armazenamento do navegador quando abre e sorteia um número novo; depois de
+  "Sair", a sessão fica vazia e o aviso também aparece. Por isso o número fixo
+  que o robô grava (`CNM_DISPOSITIVO`, padrão no código) não chega ao
+  servidor;
+- com a marcação de usuário exclusivo `CNM_USUARIO_EXCLUSIVO=sim`, definida
+  só no passo do robô em `.github/workflows/cnm-prova.yml`, o robô clica em
+  "Usar Aqui" (no máximo uma vez por execução) e segue o login, venha o aviso
+  pela tela, atrasado depois da troca de rota ou pela resposta do servidor.
+  Como o usuário do robô no CNM é exclusivo dele, isso só derruba outra
+  sessão do próprio robô. Sem a marcação, o robô cancela o aviso e falha com
+  `usuario_em_uso`: proteção para quem um dia apontar o robô para um login
+  compartilhado por pessoas. Nunca marque um login compartilhado;
+- depois do "Usar Aqui", aviso que volta, botão que não aparece, aviso de
+  erro ou entrada não confirmada viram `usar_aqui_falhou`, com texto fixo;
+- se o CNM abrir a caixa de limite de usuários conectados da empresa
+  (`#desconectarUsuariosTitle`), que oferece desconectar outras pessoas, o
+  robô não mexe nela e falha com `limite_usuarios`, com ou sem a marcação;
+- ao terminar, com ou sem sucesso, o robô clica em "Sair" do menu do usuário
+  (`mactrl.logout()`), em até 15 segundos e só se ainda couber no prazo
+  geral, sem mudar o resultado da prova. O resumo público mostra
+  `usarAquiClicado` e `sairClicado` (este, verdadeiro quando o CNM mandou o
+  pedido de saída ao servidor). O coletor local (`npm run cnm:download`) não
+  usa este login e não mudou;
 - o repositório é público: a saída da prova mostra só etapas e contagens,
   sem valores, produtos, arquivo baixado ou captura de tela. Mensagem de erro
   só aparece quando foi escrita pelo robô (`publicCnmFailure`); erro do leitor

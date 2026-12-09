@@ -73,11 +73,16 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # Usuario e senha so neste passo: a instalacao de pacotes nao os enxerga.
+      # O usuario do robo no CNM e exclusivo dele (criado em 09/12/2026): o CNM
+      # mostra o aviso "Usuario ja autenticado" em todo login, e com a marcacao
+      # abaixo o robo clica em "Usar Aqui", o que so derruba outra sessao dele
+      # mesmo. Nunca marque um login compartilhado por pessoas.
       - name: Entrar no CNM e conferir o XLS
         if: steps.segredos.outputs.prontos == 'true'
         env:
           CNM_USER: ${{ secrets.CNM_USER }}
           CNM_PASS: ${{ secrets.CNM_PASS }}
+          CNM_USUARIO_EXCLUSIVO: "sim"
           CNM_PROVA_DATA: ${{ inputs.data }}
           CNM_CHROME_PATH: /usr/bin/google-chrome
           CNM_TIMEOUT_MS: "60000"

@@ -4,16 +4,22 @@ import { CnmSalesParseError, parseCnmSalesWorkbook } from '../../lib/cnmSalesImp
 import { CnmCollectorError } from './collector'
 import {
   CNM_DEFAULT_DEVICE_ID,
+  CNM_IN_USE_CANCEL_SELECTOR,
+  CNM_LOGOUT_ENDPOINT,
+  CNM_LOGOUT_SELECTOR,
   CNM_SESSION_IN_USE_TEXT,
+  CNM_USER_LIMIT_SELECTOR,
   classifyCnmLoginResponse,
   classifyCnmLoginState,
   CNM_PUBLISH_FLUSH_MS,
   createCnmProofReporter,
   guardCnmPublicOutput,
   loginCnm,
+  logoutCnm,
   publicCnmFailure,
   readCnmCredentials,
   readCnmDeviceId,
+  readCnmExclusiveUser,
   redactCnmSecrets,
   yesterdayInSaoPaulo,
 } from './login'
@@ -64,7 +70,7 @@ describe('login do CNM por usuário e senha', () => {
   })
 
   it('classifica o resultado do login pelo que a tela mostra', () => {
-    const base = { bodyText: '', loginFieldVisible: true, hash: '#!/login', dangerMessage: null }
+    const base = { bodyText: '', loginFieldVisible: true, hash: '#!/login', dangerMessage: null, userLimitVisible: false }
     expect(classifyCnmLoginState(base)).toBeNull()
     expect(classifyCnmLoginState({ ...base, loginFieldVisible: false, hash: '#!/lista' }))
       .toEqual({ kind: 'ok' })
@@ -89,13 +95,34 @@ describe('login do CNM por usuário e senha', () => {
     }
   })
 
-  it('aparelho em uso vence aviso vermelho: nunca derruba a outra conexão', () => {
+  it('aparelho em uso vence aviso vermelho: o aviso é tratado antes do erro', () => {
     expect(classifyCnmLoginState({
       bodyText: CNM_SESSION_IN_USE_TEXT,
       loginFieldVisible: false,
       hash: '#!/lista',
       dangerMessage: 'qualquer aviso',
+      userLimitVisible: false,
     })).toEqual({ kind: 'em_uso' })
+  })
+
+  it('caixa de limite de usuários vence tudo: o robô nunca desconecta outras pessoas', () => {
+    expect(classifyCnmLoginState({
+      bodyText: CNM_SESSION_IN_USE_TEXT,
+      loginFieldVisible: true,
+      hash: '#!/login',
+      dangerMessage: 'qualquer aviso',
+      userLimitVisible: true,
+    })).toEqual({ kind: 'limite' })
+  })
+
+  it('só a marcação "sim" declara o usuário exclusivo do robô', () => {
+    for (const value of ['sim', 'SIM', ' Sim ']) {
+      expect(readCnmExclusiveUser({ CNM_USUARIO_EXCLUSIVO: value })).toBe(true)
+    }
+    for (const value of [undefined, '', 'nao', 'não', 'true', '1', 'simm']) {
+      expect(readCnmExclusiveUser({ CNM_USUARIO_EXCLUSIVO: value })).toBe(false)
+    }
+    expect(readCnmExclusiveUser({})).toBe(false)
   })
 })
 
@@ -128,6 +155,13 @@ describe('saída pública da prova', () => {
     }
   })
 
+  it('os avisos novos do login são escritos pelo robô e aparecem na saída', () => {
+    for (const code of ['usar_aqui_falhou', 'limite_usuarios'] as const) {
+      const failure = publicCnmFailure(new CnmCollectorError(code, 'Texto fixo do robô.'), credentials)
+      expect(failure).toEqual({ codigo: code, mensagem: 'Texto fixo do robô.' })
+    }
+  })
+
   it('erro do navegador e erro do robô sem mensagem segura não mostram texto', () => {
     const browserError = new Error('locator.fill("Segredo#42") falhou em robo@pane.com')
     expect(publicCnmFailure(browserError, credentials).mensagem).not.toMatch(/Segredo|robo@/)
@@ -139,15 +173,41 @@ describe('saída pública da prova', () => {
   })
 })
 
+type FakeScreen = {
+  bodyText: string
+  loginFieldVisible: boolean
+  hash: string
+  dangerMessage: string | null
+  userLimitVisible: boolean
+}
+
+interface FakeLoginOptions {
+  responseBody: unknown
+  // Telas lidas em sequência pelo login; a última se repete.
+  screens?: FakeScreen[]
+  // Aviso atrasado em cada leitura depois da saída do login; o último se repete.
+  lateInUse?: boolean[]
+  // O botão "Usar Aqui" não aparece.
+  useHereMissing?: boolean
+  // O aviso continua na tela depois do clique.
+  noticeSticks?: boolean
+}
+
 // Página falsa: registra a ordem das chamadas que o login faz no navegador.
-function fakeLoginPage(options: { responseBody: unknown; screen?: Record<string, unknown> | null; lateInUse?: boolean }) {
+function fakeLoginPage(options: FakeLoginOptions) {
   const calls: string[] = []
+  const screens = [...(options.screens ?? [])]
+  const late = [...(options.lateInUse ?? [false])]
+  const next = <T>(list: T[], fallback: T): T => (list.length > 1 ? list.shift() : list[0]) ?? fallback
   const locator = (selector: string) => {
     const handle = {
       first: () => handle,
       waitFor: async () => { calls.push(`aguardar ${selector}`) },
       fill: async (value: string) => { calls.push(`preencher ${selector} ${value === 'Segredo#42' ? '<senha>' : value}`) },
-      click: async () => { calls.push(`clicar ${selector}`) },
+      click: async () => {
+        if (options.useHereMissing && /usar aqui/i.test(selector)) throw new Error('sem botão')
+        calls.push(`clicar ${selector}`)
+      },
     }
     return handle
   }
@@ -155,65 +215,287 @@ function fakeLoginPage(options: { responseBody: unknown; screen?: Record<string,
     goto: async (url: string) => { calls.push(`abrir ${url}`) },
     locator,
     getByText: (text: string) => locator(`texto:${text}`),
-    getByRole: (_role: string, { name }: { name: string }) => locator(`papel:${name}`),
+    getByRole: (role: string, { name }: { name: string | RegExp }) => locator(`papel:${role}:${String(name)}`),
     waitForResponse: async () => {
       calls.push('esperar resposta do login')
       await Promise.resolve()
       return { json: async () => options.responseBody }
     },
-    waitForFunction: async () => ({ jsonValue: async () => options.screen ?? false }),
+    waitForFunction: async (_fn: unknown, arg: unknown) => {
+      if (typeof arg === 'string') {
+        calls.push('aguardar aviso sumir')
+        if (options.noticeSticks) throw new Error('tempo esgotado')
+        return { jsonValue: async () => true }
+      }
+      expect(arg).toMatchObject({ userLimitSelector: CNM_USER_LIMIT_SELECTOR })
+      const screen = next(screens, null)
+      calls.push(`ler tela ${screen ? JSON.stringify(screen) : 'sem estado'}`)
+      return { jsonValue: async () => screen ?? false }
+    },
     waitForTimeout: async () => undefined,
-    evaluate: async () => options.lateInUse ?? false,
+    evaluate: async () => next(late, false),
   }
   return { page: page as unknown as Page, calls }
 }
 
 const config = { profileDir: '', downloadDir: '', timeoutMs: 5_000 }
-const okScreen = { bodyText: '', loginFieldVisible: false, hash: '#!/lista', dangerMessage: null }
+const okScreen: FakeScreen = { bodyText: '', loginFieldVisible: false, hash: '#!/lista', dangerMessage: null, userLimitVisible: false }
+const inUseScreen: FakeScreen = { bodyText: CNM_SESSION_IN_USE_TEXT, loginFieldVisible: true, hash: '#!/login', dangerMessage: null, userLimitVisible: false }
+const limitScreen: FakeScreen = { bodyText: '', loginFieldVisible: true, hash: '#!/login', dangerMessage: null, userLimitVisible: true }
 const credentialsForPage = { user: 'robo@pane.com', password: 'Segredo#42' }
+const exclusive = { exclusiveUser: true }
+
+const clickedUseHere = (calls: string[]) => calls.filter((call) => /^clicar .*usar aqui/i.test(call)).length
+const clickedCancel = (calls: string[]) => calls.includes(`clicar ${CNM_IN_USE_CANCEL_SELECTOR}`)
+
+// Os três jeitos de o aviso "Usuário já autenticado" chegar: na tela logo
+// depois do login, atrasado depois da troca de rota e na resposta do servidor.
+const inUseScenarios: Array<{ nome: string } & FakeLoginOptions> = [
+  { nome: 'pela tela', responseBody: { tipo: 'success' }, screens: [inUseScreen, okScreen] },
+  { nome: 'atrasado', responseBody: { tipo: 'success' }, screens: [okScreen, okScreen], lateInUse: [true, false] },
+  { nome: 'pela resposta', responseBody: { tipo: 'danger', mensagem: 'Usuário já autenticado em outro dispositivo' }, screens: [okScreen] },
+]
 
 describe('loginCnm na página', () => {
   it('espera a resposta antes de clicar em Entrar e conclui quando a tela sai do login', async () => {
-    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screen: okScreen })
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [okScreen] })
     await loginCnm(page, config, credentialsForPage)
     const responseIndex = calls.indexOf('esperar resposta do login')
     const clickIndex = calls.indexOf('clicar texto:Entrar')
     expect(responseIndex).toBeGreaterThanOrEqual(0)
     expect(clickIndex).toBeGreaterThan(responseIndex)
     expect(calls).toContain('preencher #senhaLogin:visible <senha>')
-    expect(calls.some((call) => /Usar Aqui/i.test(call))).toBe(false)
+    expect(clickedUseHere(calls)).toBe(0)
   })
 
   it('senha errada vira login_recusado com texto fixo, sem repetir o servidor', async () => {
-    const { page } = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Conta Pane Salute CNPJ 00.000.000/0001-00 bloqueada' } })
-    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
-      code: 'login_recusado',
-      message: 'O CNM recusou o usuário ou a senha do robô.',
-    })
-  })
-
-  it('usuário em outro aparelho cancela o aviso e nunca clica em Usar Aqui', async () => {
-    for (const scenario of [
-      { responseBody: { tipo: 'success' }, screen: { ...okScreen, bodyText: CNM_SESSION_IN_USE_TEXT } },
-      { responseBody: { tipo: 'success' }, screen: okScreen, lateInUse: true },
-      { responseBody: { tipo: 'danger', mensagem: 'Usuário já autenticado em outro dispositivo' } },
-    ]) {
-      const { page, calls } = fakeLoginPage(scenario)
-      await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({ code: 'usuario_em_uso' })
-      expect(calls).toContain('clicar .sweet-alert button.cancel')
-      expect(calls.some((call) => /Usar Aqui/i.test(call))).toBe(false)
+    for (const options of [{ exclusiveUser: false }, exclusive]) {
+      const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Conta Pane Salute CNPJ 00.000.000/0001-00 bloqueada' } })
+      await expect(loginCnm(page, config, credentialsForPage, options)).rejects.toMatchObject({
+        code: 'login_recusado',
+        message: 'O CNM recusou o usuário ou a senha do robô.',
+      })
+      expect(clickedUseHere(calls)).toBe(0)
     }
   })
 
-  it('aviso vermelho na tela não é mostrado na saída', async () => {
-    const { page } = fakeLoginPage({
-      responseBody: { tipo: 'success' },
-      screen: { ...okScreen, loginFieldVisible: true, hash: '#!/login', dangerMessage: 'Venda R$ 999 do Pão X' },
+  it('sem a marcação de usuário exclusivo: cancela o aviso e nunca clica em Usar Aqui', async () => {
+    for (const scenario of inUseScenarios) {
+      const onUseHere = vi.fn()
+      const { page, calls } = fakeLoginPage(scenario)
+      await expect(loginCnm(page, config, credentialsForPage, { exclusiveUser: false, onUseHere }), scenario.nome)
+        .rejects.toMatchObject({ code: 'usuario_em_uso' })
+      expect(clickedCancel(calls), scenario.nome).toBe(true)
+      expect(clickedUseHere(calls), scenario.nome).toBe(0)
+      expect(onUseHere).not.toHaveBeenCalled()
+    }
+  })
+
+  it('o padrão, sem opções, é o comportamento protegido', async () => {
+    const { page, calls } = fakeLoginPage(inUseScenarios[0])
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({ code: 'usuario_em_uso' })
+    expect(clickedUseHere(calls)).toBe(0)
+  })
+
+  it('com a marcação: clica uma vez em Usar Aqui, espera o aviso sumir e segue o login', async () => {
+    for (const scenario of inUseScenarios) {
+      const onUseHere = vi.fn()
+      const { page, calls } = fakeLoginPage(scenario)
+      await expect(loginCnm(page, config, credentialsForPage, { exclusiveUser: true, onUseHere }), scenario.nome)
+        .resolves.toBeUndefined()
+      expect(clickedUseHere(calls), scenario.nome).toBe(1)
+      expect(clickedCancel(calls), scenario.nome).toBe(false)
+      expect(onUseHere, scenario.nome).toHaveBeenCalledTimes(1)
+      const useHereIndex = calls.findIndex((call) => /^clicar .*usar aqui/i.test(call))
+      expect(calls.indexOf('aguardar aviso sumir'), scenario.nome).toBeGreaterThan(useHereIndex)
+      // Depois do clique, o login só termina com nova leitura da tela.
+      expect(calls.slice(useHereIndex).some((call) => call.startsWith('ler tela')), scenario.nome).toBe(true)
+    }
+  })
+
+  it('com a marcação: aviso que volta depois do Usar Aqui para o robô sem segundo clique', async () => {
+    const onUseHere = vi.fn()
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen, inUseScreen] })
+    await expect(loginCnm(page, config, credentialsForPage, { exclusiveUser: true, onUseHere })).rejects.toMatchObject({
+      code: 'usar_aqui_falhou',
+      message: 'O aviso de usuário já autenticado voltou depois do Usar Aqui.',
     })
-    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+    expect(clickedUseHere(calls)).toBe(1)
+    expect(onUseHere).toHaveBeenCalledTimes(1)
+  })
+
+  it('com a marcação: sem botão Usar Aqui o robô para sem marcar o clique', async () => {
+    const onUseHere = vi.fn()
+    const { page } = fakeLoginPage({ ...inUseScenarios[0], useHereMissing: true })
+    await expect(loginCnm(page, config, credentialsForPage, { exclusiveUser: true, onUseHere })).rejects.toMatchObject({
+      code: 'usar_aqui_falhou',
+      message: 'O CNM avisou que o usuário já está conectado, mas o botão Usar Aqui não apareceu.',
+    })
+    expect(onUseHere).not.toHaveBeenCalled()
+  })
+
+  it('com a marcação: aviso que não some depois do clique para o robô com o clique marcado', async () => {
+    const onUseHere = vi.fn()
+    const { page } = fakeLoginPage({ ...inUseScenarios[0], noticeSticks: true })
+    await expect(loginCnm(page, config, credentialsForPage, { exclusiveUser: true, onUseHere })).rejects.toMatchObject({
+      code: 'usar_aqui_falhou',
+      message: 'O aviso de usuário já autenticado continuou na tela depois do Usar Aqui.',
+    })
+    expect(onUseHere).toHaveBeenCalledTimes(1)
+  })
+
+  it('caixa de limite de usuários depois do Usar Aqui: para sem clicar em mais nada', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen, limitScreen] })
+    await expect(loginCnm(page, config, credentialsForPage, exclusive)).rejects.toMatchObject({ code: 'limite_usuarios' })
+    const useHereIndex = calls.findIndex((call) => /^clicar .*usar aqui/i.test(call))
+    expect(calls.slice(useHereIndex + 1).some((call) => call.startsWith('clicar'))).toBe(false)
+  })
+
+  it('caixa de limite de usuários também para o robô sem a marcação', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [limitScreen] })
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({ code: 'limite_usuarios' })
+    expect(calls.filter((call) => call.startsWith('clicar'))).toEqual(['clicar texto:Entrar'])
+  })
+
+  it('aviso vermelho na tela não é mostrado na saída, antes ou depois do Usar Aqui', async () => {
+    const dangerScreen = { ...okScreen, loginFieldVisible: true, hash: '#!/login', dangerMessage: 'Venda R$ 999 do Pão X' }
+    const before = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [dangerScreen] })
+    await expect(loginCnm(before.page, config, credentialsForPage)).rejects.toMatchObject({
       code: 'login_recusado',
       message: 'O CNM mostrou um aviso de erro logo depois do login.',
     })
+    const after = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen, dangerScreen] })
+    await expect(loginCnm(after.page, config, credentialsForPage, exclusive)).rejects.toMatchObject({
+      code: 'usar_aqui_falhou',
+      message: 'O CNM mostrou um aviso de erro depois do Usar Aqui.',
+    })
+  })
+
+  it('tela que não confirma a entrada depois do Usar Aqui vira usar_aqui_falhou', async () => {
+    const { page } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen] })
+    // Depois da primeira leitura, a fila fica sem estado: simula o tempo esgotado.
+    const original = page.waitForFunction.bind(page)
+    let readings = 0
+    ;(page as unknown as { waitForFunction: typeof original }).waitForFunction = (async (fn: unknown, arg: unknown) => {
+      if (typeof arg !== 'string') {
+        readings += 1
+        if (readings > 1) throw new Error('tempo esgotado')
+      }
+      return (original as unknown as (fn: unknown, arg: unknown) => Promise<unknown>)(fn, arg)
+    }) as unknown as typeof original
+    await expect(loginCnm(page, config, credentialsForPage, exclusive)).rejects.toMatchObject({
+      code: 'usar_aqui_falhou',
+      message: 'O CNM não confirmou a entrada dentro do tempo limite depois do Usar Aqui.',
+    })
+  })
+})
+
+// Página falsa para o "Sair": roda a função da página contra um documento
+// falso e simula o pedido de saída que o CNM manda ao servidor.
+function fakeLogoutPage(options: { link: boolean; requestSent: boolean | 'never'; evaluateFails?: boolean }) {
+  const clicks: string[] = []
+  const selectors: string[] = []
+  const page = {
+    evaluate: async (fn: (selector: string) => boolean, selector: string) => {
+      if (options.evaluateFails) throw new Error('Execution context was destroyed')
+      selectors.push(selector)
+      vi.stubGlobal('document', {
+        querySelector: () => (options.link ? { click: () => clicks.push(selector) } : null),
+      })
+      try {
+        return fn(selector)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+    waitForRequest: (predicate: (request: { url: () => string }) => boolean, { timeout }: { timeout: number }) =>
+      new Promise((resolve, reject) => {
+        if (options.requestSent === 'never') {
+          setTimeout(() => reject(new Error('tempo esgotado')), timeout)
+          return
+        }
+        const request = { url: () => `https://app2.controlenamao.com.br/controleNaMaoService/${CNM_LOGOUT_ENDPOINT}` }
+        if (options.requestSent && predicate(request)) setTimeout(() => resolve(request), 5)
+        else setTimeout(() => reject(new Error('tempo esgotado')), timeout)
+      }),
+  }
+  return { page: page as unknown as Page, clicks, selectors }
+}
+
+describe('saída do CNM no fim da prova', () => {
+  it('clica no Sair do menu depois que a função da página volta e confirma pelo pedido de saída', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page, clicks, selectors } = fakeLogoutPage({ link: true, requestSent: true })
+      const result = logoutCnm(page, 1_000)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(selectors).toEqual([CNM_LOGOUT_SELECTOR])
+      await vi.advanceTimersByTimeAsync(10)
+      await expect(result).resolves.toBe(true)
+      expect(clicks).toEqual([CNM_LOGOUT_SELECTOR])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('o clique no Sair sai depois da função, para a recarga do CNM não a interromper', async () => {
+    let clickedDuringEvaluate = false
+    const clicks: number[] = []
+    const page = {
+      evaluate: async (fn: (selector: string) => boolean, selector: string) => {
+        vi.stubGlobal('document', { querySelector: () => ({ click: () => clicks.push(1) }) })
+        try {
+          const found = fn(selector)
+          clickedDuringEvaluate = clicks.length > 0
+          return found
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      },
+      waitForRequest: () => Promise.resolve({}),
+    }
+    await expect(logoutCnm(page as unknown as Page, 1_000)).resolves.toBe(true)
+    expect(clickedDuringEvaluate).toBe(false)
+  })
+
+  it('sem link de Sair (login que não entrou) responde false sem esperar o prazo todo', async () => {
+    vi.useFakeTimers()
+    try {
+      const { page, clicks } = fakeLogoutPage({ link: false, requestSent: 'never' })
+      const result = logoutCnm(page, 15_000)
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(result).resolves.toBe(false)
+      expect(clicks).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falha da página ou pedido que não sai nunca vira erro nem passa do prazo', async () => {
+    const broken = fakeLogoutPage({ link: true, requestSent: true, evaluateFails: true })
+    await expect(logoutCnm(broken.page, 1_000)).resolves.toBe(false)
+
+    vi.useFakeTimers()
+    try {
+      const silent = fakeLogoutPage({ link: true, requestSent: 'never' })
+      let settled: boolean | null = null
+      void logoutCnm(silent.page, 15_000).then((value) => {
+        settled = value
+      })
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(settled).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sem tempo no prazo geral, nem tenta sair', async () => {
+    const { page, selectors } = fakeLogoutPage({ link: true, requestSent: true })
+    await expect(logoutCnm(page, 0)).resolves.toBe(false)
+    await expect(logoutCnm(page, -5_000)).resolves.toBe(false)
+    expect(selectors).toEqual([])
   })
 })
 
@@ -311,7 +593,7 @@ describe('trava da saída pública', () => {
 
 
 describe('encerramento da prova', () => {
-  const failure = { dia: '2026-12-08', etapa: 'login', ok: false, codigo: 'erro_inesperado', mensagem: 'fixa' }
+  const failure = { dia: '2026-12-08', etapa: 'login', ok: false, codigo: 'erro_inesperado', mensagem: 'fixa', usarAquiClicado: true, sairClicado: false }
 
   function fakeDeps(appendSummary: (markdown: string) => Promise<void> = async () => undefined) {
     const published: string[] = []
@@ -360,16 +642,22 @@ describe('encerramento da prova', () => {
   it('publica um resumo só, com a contagem do que foi calado', async () => {
     const { deps, published } = fakeDeps()
     const reporter = createCnmProofReporter(deps)
-    await reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true, itens: 12 })
+    await reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true, itens: 12, usarAquiClicado: true, sairClicado: true })
     await reporter.publish(failure)
     expect(published).toHaveLength(1)
-    expect(JSON.parse(published[0] ?? '{}')).toMatchObject({ ok: true, itens: 12, escritasOcultas: 3 })
+    expect(JSON.parse(published[0] ?? '{}')).toMatchObject({
+      ok: true,
+      itens: 12,
+      usarAquiClicado: true,
+      sairClicado: true,
+      escritasOcultas: 3,
+    })
   })
 
   it('erro solto depois do resumo de sucesso deixa o job vermelho, sem publicar de novo', async () => {
     const { deps, published, exits, exitCodes } = fakeDeps()
     const reporter = createCnmProofReporter(deps)
-    await reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true })
+    await reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true, usarAquiClicado: false, sairClicado: false })
     reporter.unexpected(failure)
     expect(exitCodes).toEqual([1])
     expect(published).toHaveLength(1)
@@ -381,7 +669,7 @@ describe('encerramento da prova', () => {
     const reporter = createCnmProofReporter(deps)
     reporter.unexpected(failure)
     await vi.waitFor(() => expect(exits).toContain(1))
-    expect(JSON.parse(published[0] ?? '{}')).toMatchObject({ codigo: 'erro_inesperado', ok: false })
+    expect(JSON.parse(published[0] ?? '{}')).toMatchObject({ codigo: 'erro_inesperado', ok: false, usarAquiClicado: true })
   })
 
   it('gravação do resumo pendurada não impede o encerramento pelo prazo', async () => {
@@ -426,8 +714,8 @@ describe('encerramento com o resumo ainda saindo', () => {
         setExitCode: () => undefined,
         graceMs: 10_000,
       })
-      void reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true })
-      reporter.failAndExit({ dia: '2026-12-08', etapa: 'concluida', ok: false, codigo: 'tempo_esgotado' })
+      void reporter.publish({ dia: '2026-12-08', etapa: 'concluida', ok: true, usarAquiClicado: false, sairClicado: false })
+      reporter.failAndExit({ dia: '2026-12-08', etapa: 'concluida', ok: false, codigo: 'tempo_esgotado', usarAquiClicado: false, sairClicado: false })
       await vi.advanceTimersByTimeAsync(500)
       expect(exits).toEqual([])
       await vi.advanceTimersByTimeAsync(500)

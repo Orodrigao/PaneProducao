@@ -9,16 +9,21 @@ import {
   prepareCnmSalesReport,
 } from '../src/integrations/cnm/collector'
 import {
+  CNM_EXIT_GRACE_MS,
+  CNM_LOGOUT_TIMEOUT_MS,
   createCnmProofReporter,
   guardCnmPublicOutput,
   launchCnmEphemeralBrowser,
   loginCnm,
+  logoutCnm,
   readCnmCredentials,
   publicCnmFailure,
   readCnmDeviceId,
+  readCnmExclusiveUser,
   yesterdayInSaoPaulo,
   type CnmCredentials,
   type CnmEphemeralBrowser,
+  type CnmProofSummary,
 } from '../src/integrations/cnm/login'
 
 // Prova da fase 0: entra no CNM com usuário e senha, baixa o XLS de um dia da
@@ -43,6 +48,8 @@ const reporter = createCnmProofReporter({
 
 let saleDate = ''
 let stage = 'preparar'
+// Vai no resumo mesmo quando a prova falha depois do login.
+let usarAquiClicado = false
 
 // Promessa rejeitada sem dono ou exceção fora do fluxo: sem isto o Node
 // imprimiria o erro cru no log público.
@@ -53,6 +60,8 @@ function onUnexpectedError(): void {
     ok: false,
     codigo: 'erro_inesperado',
     mensagem: 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.',
+    usarAquiClicado,
+    sairClicado: false,
   })
 }
 process.on('unhandledRejection', onUnexpectedError)
@@ -72,6 +81,7 @@ async function main(): Promise<void> {
   let credentials: CnmCredentials | null = null
   let session: CnmEphemeralBrowser | null = null
   let downloadDir: string | null = null
+  const deadlineAt = Date.now() + GLOBAL_DEADLINE_MS
   const deadline = setTimeout(() => {
     reporter.failAndExit({
       dia: saleDate || 'invalido',
@@ -79,10 +89,13 @@ async function main(): Promise<void> {
       ok: false,
       codigo: 'tempo_esgotado',
       mensagem: 'A prova passou de 8 minutos e foi encerrada.',
+      usarAquiClicado,
+      sairClicado: false,
     })
   }, GLOBAL_DEADLINE_MS)
   deadline.unref()
 
+  let summary: CnmProofSummary
   try {
     saleDate = resolveDate()
     credentials = readCnmCredentials()
@@ -94,7 +107,12 @@ async function main(): Promise<void> {
     session = await launchCnmEphemeralBrowser(config, readCnmDeviceId())
 
     stage = 'login'
-    await loginCnm(session.page, config, credentials)
+    await loginCnm(session.page, config, credentials, {
+      exclusiveUser: readCnmExclusiveUser(),
+      onUseHere: () => {
+        usarAquiClicado = true
+      },
+    })
 
     stage = 'abrir relatorio'
     await ensureCnmSession(session.page, config)
@@ -112,24 +130,39 @@ async function main(): Promise<void> {
       ? false
       : Math.abs(report.reportedNetTotal - report.calculatedNetTotal) < 0.01
 
-    await reporter.publish({
+    summary = {
       dia: saleDate,
       etapa: 'concluida',
       ok: true,
       itens: report.items.length,
       totalConfere: totalMatches,
       avisos: report.warnings.length,
-    })
+      usarAquiClicado,
+      sairClicado: false,
+    }
   } catch (error: unknown) {
     const failure = publicCnmFailure(error, credentials)
     process.exitCode = 1
-    await reporter.publish({
+    summary = {
       dia: saleDate || 'invalido',
       etapa: stage,
       ok: false,
       codigo: failure.codigo,
       mensagem: failure.mensagem,
-    })
+      usarAquiClicado,
+      sairClicado: false,
+    }
+  }
+
+  try {
+    // Com ou sem sucesso, o robô tenta sair do CNM. O tempo do "Sair" cabe no
+    // prazo geral com folga para o resumo; sem folga, o robô nem tenta.
+    let sairClicado = false
+    if (session) {
+      const budget = Math.min(CNM_LOGOUT_TIMEOUT_MS, deadlineAt - Date.now() - CNM_EXIT_GRACE_MS)
+      sairClicado = await logoutCnm(session.page, budget)
+    }
+    await reporter.publish({ ...summary, usarAquiClicado, sairClicado })
   } finally {
     await session?.browser.close().catch(() => undefined)
     if (downloadDir) await rm(downloadDir, { recursive: true, force: true }).catch(() => undefined)
