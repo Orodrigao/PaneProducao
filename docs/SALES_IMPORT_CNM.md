@@ -165,11 +165,22 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
   sessão do próprio robô. Sem a marcação, o robô cancela o aviso e falha com
   `usuario_em_uso`: proteção para quem um dia apontar o robô para um login
   compartilhado por pessoas. Nunca marque um login compartilhado;
+- antes de clicar, o robô confere que a caixa de limite de usuários não está
+  aberta e arma a espera pela verificação que o CNM faz no servidor
+  (`Usuario/verificaUsuarioLogado`); depois do clique, só lê a tela quando
+  essa resposta chega. Sem resposta em 10 segundos, o robô para, porque não
+  sabe se o CNM ainda vai abrir a caixa de limite;
+- o login só conta como feito se, depois de uma pausa de 3 segundos, a
+  leitura da tela inteira (caixa de limite, aviso de usuário, aviso de erro
+  e tela de login) continuar dizendo que entrou. Leitura que falha não
+  confirma a entrada;
 - depois do "Usar Aqui", aviso que volta, botão que não aparece, aviso de
-  erro ou entrada não confirmada viram `usar_aqui_falhou`, com texto fixo;
+  erro, tela que não pôde ser conferida antes do clique, verificação sem
+  resposta ou entrada não confirmada viram `usar_aqui_falhou`, com texto fixo;
 - se o CNM abrir a caixa de limite de usuários conectados da empresa
   (`#desconectarUsuariosTitle`), que oferece desconectar outras pessoas, o
-  robô não mexe nela e falha com `limite_usuarios`, com ou sem a marcação;
+  robô não mexe nela e falha com `limite_usuarios`, com ou sem a marcação,
+  antes do clique ou depois dele;
 - ao terminar, com ou sem sucesso, o robô clica em "Sair" do menu do usuário
   (`mactrl.logout()`), em até 15 segundos e só se ainda couber no prazo
   geral, sem mudar o resultado da prova. O resumo público mostra
