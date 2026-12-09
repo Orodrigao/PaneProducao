@@ -42,6 +42,8 @@ export type CnmCollectorErrorCode =
   | 'login_indisponivel'
   | 'login_recusado'
   | 'usuario_em_uso'
+  | 'usar_aqui_falhou'
+  | 'limite_usuarios'
 
 export class CnmCollectorError extends Error {
   constructor(
