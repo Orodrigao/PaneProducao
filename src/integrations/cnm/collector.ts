@@ -11,50 +11,32 @@ import {
   parseCnmSalesWorkbook,
   type CnmSalesReport,
 } from '../../lib/cnmSalesImport'
+import { CnmCollectorError } from './errors'
+import {
+  applyCnmSalesFilters,
+  checkCnmReportRequest,
+  type CnmFilterObserver,
+  CNM_ENDPOINTS,
+  CNM_SELECTORS,
+  filterMismatchError,
+  readRequestBody,
+  type CnmReportPreparation,
+} from './salesReportFilters'
 
 export const CNM_BASE_URL = 'https://app2.controlenamao.com.br/'
 export const CNM_SALES_REPORT_URL = `${CNM_BASE_URL}#!/relatorio/venda`
+// Nome do local no CNM. É ele que o robô escolhe na lista "Locais" e confere
+// no pedido do relatório e no XLS.
 export const CNM_LOCATION = 'Pane Salute'
-export const CNM_LOCATION_ID = '61286'
 export const CNM_STORE = 'JC'
 export const CNM_EXPORT_RETRY_MS = 65_000
 
-export const CNM_SELECTORS = {
-  startDate: 'input[ng-model="vm.dataInicio"]',
-  endDate: 'input[ng-model="vm.dataFim"]',
-  grouping: '#cbTipoAgrupamento',
-  locations: '#cbLocaisFiltroRelatorioFluxoVendas',
-  apply: 'button[title="Aplicar filtros"]',
-  export: '#btnExport',
-} as const
-
-export const CNM_ENDPOINTS = {
-  salesReport: 'RelatorioVenda/listarRelatorio',
-} as const
-
-export type CnmCollectorErrorCode =
-  | 'argumento_invalido'
-  | 'sessao_expirada'
-  | 'relatorio_indisponivel'
-  | 'download_falhou'
-  | 'arquivo_divergente'
-  | 'credenciais_ausentes'
-  | 'login_indisponivel'
-  | 'login_recusado'
-  | 'usuario_em_uso'
-  | 'usar_aqui_falhou'
-  | 'limite_usuarios'
-
-export class CnmCollectorError extends Error {
-  constructor(
-    public readonly code: CnmCollectorErrorCode,
-    message: string,
-    public readonly evidencePath?: string,
-  ) {
-    super(message)
-    this.name = 'CnmCollectorError'
-  }
-}
+export { CNM_ENDPOINTS, CNM_SELECTORS } from './salesReportFilters'
+export {
+  CnmCollectorError,
+  type CnmCollectorErrorCode,
+  type CnmStep,
+} from './errors'
 
 export interface CnmCollectorConfig {
   profileDir: string
@@ -195,49 +177,28 @@ export async function ensureCnmSession(
     throw new CnmCollectorError(
       'sessao_expirada',
       'A sessão do CNM não está válida. Execute npm run cnm:login e autentique novamente.',
+      undefined,
+      'tela_relatorio',
     )
   }
 }
 
+// Monta o relatório como a pessoa faz na tela: período, painel "Filtros",
+// "Exibir por: Produto", só o local Pane Salute e "Aplicar filtros". Para no
+// subpasso que falhar, com o código dele, e confere o pedido que o CNM mandou
+// ao servidor antes de liberar o XLS.
 export async function prepareCnmSalesReport(
   page: Page,
   saleDate: string,
   config: CnmCollectorConfig,
-): Promise<void> {
-  const cnmDate = toCnmDate(saleDate)
-
-  await page.locator(CNM_SELECTORS.startDate).fill(cnmDate)
-  await page.locator(CNM_SELECTORS.endDate).fill(cnmDate)
-  await page.locator(CNM_SELECTORS.grouping).selectOption('P', { force: true })
-  await page.locator(CNM_SELECTORS.locations).selectOption(
-    [CNM_LOCATION_ID],
-    { force: true },
-  )
-
-  try {
-    const reportResponse = page.waitForResponse(
-      (response) => response.url().includes(CNM_ENDPOINTS.salesReport)
-        && response.ok(),
-      { timeout: config.timeoutMs },
-    )
-    await page.locator(`${CNM_SELECTORS.apply}:visible`).first().click()
-    await reportResponse
-    await page.waitForFunction(
-      ({ exportSelector }) => {
-        const exportButton = document.querySelector<HTMLButtonElement>(exportSelector)
-        const hasProductHeader = Array.from(document.querySelectorAll('table th'))
-          .some((header) => header.textContent?.trim() === 'Produto')
-        return Boolean(exportButton && !exportButton.disabled && hasProductHeader)
-      },
-      { exportSelector: CNM_SELECTORS.export },
-      { timeout: config.timeoutMs },
-    )
-  } catch {
-    throw new CnmCollectorError(
-      'relatorio_indisponivel',
-      'O CNM não liberou o XLS do relatório por produto para Pane Salute.',
-    )
-  }
+  observer: CnmFilterObserver = {},
+): Promise<CnmReportPreparation> {
+  return applyCnmSalesFilters(page, {
+    saleDate,
+    cnmDate: toCnmDate(saleDate),
+    location: CNM_LOCATION,
+    timeoutMs: config.timeoutMs,
+  }, observer)
 }
 
 export async function downloadAndValidateCnmSalesReport(input: {
@@ -253,12 +214,14 @@ export async function downloadAndValidateCnmSalesReport(input: {
   )
 
   try {
-    const download = await requestCnmDownload(input.page, input.config)
+    const download = await requestCnmDownload(input.page, input.config, input.saleDate)
     const failure = await download.failure()
     if (failure) {
       throw new CnmCollectorError(
         'download_falhou',
         `O CNM não concluiu o download: ${failure}`,
+        undefined,
+        'gerar_xls',
       )
     }
     await download.saveAs(pendingPath)
@@ -321,32 +284,69 @@ export async function downloadAndValidateCnmSalesReport(input: {
   }
 }
 
+// Clique do pedido do XLS. Erro do navegador vira texto fixo com o passo,
+// porque a mensagem do Playwright pode citar o que está na tela.
+async function exportStep(action: () => Promise<unknown>): Promise<void> {
+  try {
+    await action()
+  } catch {
+    throw new CnmCollectorError(
+      'download_falhou',
+      'O robô não conseguiu pedir o XLS ao CNM.',
+      undefined,
+      'gerar_xls',
+    )
+  }
+}
+
 async function requestCnmDownload(
   page: Page,
   config: CnmCollectorConfig,
+  saleDate: string,
 ): Promise<Download> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    // Nenhuma espera fica solta: cada uma termina num valor, para um prazo
+    // vencido não derrubar o processo enquanto o robô espera outra coisa.
+    const exportRequest = page.waitForRequest(
+      (candidate) => candidate.url().includes(CNM_ENDPOINTS.salesExport)
+        && candidate.method() === 'POST',
+      { timeout: config.timeoutMs },
+    ).catch(() => null)
     const downloadPromise = page.waitForEvent('download', {
       timeout: config.timeoutMs,
-    }).then((download) => ({ type: 'download' as const, download }))
+    }).then(
+      (download) => ({ type: 'download' as const, download }),
+      () => ({ type: 'timeout' as const }),
+    )
     const rateLimitPromise = page
       .getByText('Já existe uma solicitação sendo processada', { exact: false })
       .waitFor({ state: 'visible', timeout: 5_000 })
       .then(() => ({ type: 'rate_limit' as const }))
       .catch(() => new Promise<never>(() => undefined))
 
-    await page.locator(CNM_SELECTORS.export).click()
+    await exportStep(() => page.locator(CNM_SELECTORS.export).click())
     const outcome = await Promise.race([downloadPromise, rateLimitPromise])
-    if (outcome.type === 'download') return outcome.download
+    if (outcome.type === 'download') {
+      // O XLS só serve se o pedido de exportação levou o filtro certo.
+      const request = await exportRequest
+      const problem = request
+        ? checkCnmReportRequest(readRequestBody(request), { saleDate, location: CNM_LOCATION })
+        : 'formato'
+      if (problem) throw filterMismatchError(problem, 'gerar_xls')
+      return outcome.download
+    }
+    if (outcome.type === 'timeout') break
 
-    await page.getByRole('button', { name: 'OK!' }).click()
+    await exportStep(() => page.getByRole('button', { name: 'OK!' }).click())
     if (attempt === 1) break
     await page.waitForTimeout(CNM_EXPORT_RETRY_MS)
   }
 
   throw new CnmCollectorError(
     'download_falhou',
-    'O CNM manteve outra exportação em processamento após a nova tentativa.',
+    'O CNM não entregou o XLS depois do pedido de exportação.',
+    undefined,
+    'gerar_xls',
   )
 }
 

@@ -159,6 +159,23 @@ describe('saída pública da prova', () => {
     }
   })
 
+  it('a saída mostra o subpasso da parada e o aviso de filtro divergente', () => {
+    const filterError = new CnmCollectorError(
+      'filtro_divergente',
+      'O robô parou antes de usar o relatório: o local não era só Pane Salute.',
+      undefined,
+      'gerar_xls',
+    )
+    expect(publicCnmFailure(filterError, credentials)).toEqual({
+      codigo: 'filtro_divergente',
+      mensagem: 'O robô parou antes de usar o relatório: o local não era só Pane Salute.',
+      passo: 'gerar_xls',
+    })
+    const hidden = new CnmCollectorError('download_falhou', 'net::ERR_X', undefined, 'gerar_xls')
+    expect(publicCnmFailure(hidden, credentials)).toMatchObject({ codigo: 'download_falhou', passo: 'gerar_xls' })
+    expect(publicCnmFailure(new Error('x'), credentials)).not.toHaveProperty('passo')
+  })
+
   it('os avisos novos do login são escritos pelo robô e aparecem na saída', () => {
     for (const code of ['usar_aqui_falhou', 'limite_usuarios'] as const) {
       const failure = publicCnmFailure(new CnmCollectorError(code, 'Texto fixo do robô.'), credentials)
@@ -290,6 +307,7 @@ function fakeLoginPage(options: FakeLoginOptions) {
       if (options.limitCheckFails) throw new Error('Execution context was destroyed')
       return Boolean(options.limitBeforeClick)
     },
+    __calls: calls,
   }
   return { page: page as unknown as Page, calls }
 }
@@ -481,6 +499,88 @@ describe('loginCnm na página', () => {
     })
   })
 
+  it('página que recarrega no meio da leitura: o robô lê de novo e entra', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [okScreen] })
+    reloadDuringScreenReadings(page, 2)
+    const onSignal = vi.fn()
+    await loginCnm(page, config, credentialsForPage, { exclusiveUser: false, onSignal })
+    expect(onSignal).toHaveBeenCalledWith('login_recarregou')
+    expect(onSignal).toHaveBeenCalledTimes(2)
+    expect(calls.filter((call) => call === 'esperar recarga')).toHaveLength(2)
+  })
+
+  it('recarga que traz o aviso de usuário já autenticado segue o caminho do aviso', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen, okScreen] })
+    reloadDuringScreenReadings(page, 1)
+    await loginCnm(page, config, credentialsForPage, exclusive)
+    expect(clickedUseHere(calls)).toBe(1)
+  })
+
+  it('página que não para de recarregar: para no prazo como login não confirmado', async () => {
+    const { page } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [okScreen] })
+    reloadDuringScreenReadings(page, Number.POSITIVE_INFINITY)
+    const onSignal = vi.fn()
+    await expect(loginCnm(page, { ...config, timeoutMs: 30 }, credentialsForPage, { exclusiveUser: false, onSignal }))
+      .rejects.toMatchObject({ code: 'login_recusado', step: 'confirmar_entrada' })
+    expect(onSignal).toHaveBeenCalledWith('login_recarregou')
+  })
+
+  it('recarga que traz a recusa do CNM continua sendo recusa', async () => {
+    const refusedScreen: FakeScreen = { ...okScreen, loginFieldVisible: true, hash: '#!/login', dangerMessage: 'Aviso do CNM' }
+    const { page } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [refusedScreen] })
+    reloadDuringScreenReadings(page, 1)
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_recusado',
+      step: 'confirmar_entrada',
+    })
+  })
+
+  it('página fechada no meio da leitura para na hora, com o passo da confirmação', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [okScreen] })
+    reloadDuringScreenReadings(page, 1, true)
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_recusado',
+      step: 'confirmar_entrada',
+    })
+    expect(calls).not.toContain('esperar recarga')
+  })
+
+  it('site do CNM que não abre para em abrir_login, sem o texto do navegador', async () => {
+    const { page, calls } = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [okScreen] })
+    ;(page as unknown as { goto: () => Promise<void> }).goto = async () => {
+      throw new Error('page.goto: net::ERR_CONNECTION_TIMED_OUT at https://app2.controlenamao.com.br/')
+    }
+    await expect(loginCnm(page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_indisponivel',
+      step: 'abrir_login',
+      message: 'O robô não conseguiu abrir o site do CNM.',
+    })
+    expect(calls.some((call) => call.startsWith('preencher'))).toBe(false)
+  })
+
+  it('cada parada do login diz o subpasso', async () => {
+    const refused = fakeLoginPage({ responseBody: { tipo: 'danger', mensagem: 'Senha incorreta' } })
+    await expect(loginCnm(refused.page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'login_recusado',
+      step: 'resposta_login',
+    })
+    const inUse = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen] })
+    await expect(loginCnm(inUse.page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'usuario_em_uso',
+      step: 'usar_aqui',
+    })
+    const noButton = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [inUseScreen], useHereMissing: true })
+    await expect(loginCnm(noButton.page, config, credentialsForPage, exclusive)).rejects.toMatchObject({
+      code: 'usar_aqui_falhou',
+      step: 'usar_aqui',
+    })
+    const limit = fakeLoginPage({ responseBody: { tipo: 'success' }, screens: [limitScreen] })
+    await expect(loginCnm(limit.page, config, credentialsForPage)).rejects.toMatchObject({
+      code: 'limite_usuarios',
+      step: 'confirmar_entrada',
+    })
+  })
+
   it('caixa de limite que aparece na pausa depois do Usar Aqui (aviso atrasado) para o robô', async () => {
     const onUseHere = vi.fn()
     const { page, calls } = fakeLoginPage({
@@ -575,6 +675,29 @@ function failScreenReadingsAfter(page: Page, okReadings: number): void {
     }
     return (original as unknown as (fn: unknown, arg: unknown) => Promise<unknown>)(fn, arg)
   }) as unknown as typeof original
+}
+
+// A página recarrega nas primeiras leituras da tela, como o Playwright avisa
+// quando a página troca durante a espera; fechada, a página não volta. A espera
+// pela recarga fica na lista de chamadas da página falsa.
+function reloadDuringScreenReadings(page: Page, reloads: number, closed = false): void {
+  const fake = page as unknown as {
+    waitForFunction: (fn: unknown, arg: unknown) => Promise<unknown>
+    isClosed: () => boolean
+    waitForLoadState: () => Promise<void>
+    __calls: string[]
+  }
+  const original = fake.waitForFunction.bind(page)
+  let left = reloads
+  fake.isClosed = () => closed
+  fake.waitForLoadState = async () => { fake.__calls.push('esperar recarga') }
+  fake.waitForFunction = async (fn: unknown, arg: unknown) => {
+    if (typeof arg !== 'string' && left > 0) {
+      left -= 1
+      throw new Error('page.waitForFunction: Execution context was destroyed, most likely because of a navigation')
+    }
+    return original(fn, arg)
+  }
 }
 
 // Página falsa para o "Sair": roda a função da página contra um documento

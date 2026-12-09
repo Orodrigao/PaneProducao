@@ -191,7 +191,7 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
   geral, sem mudar o resultado da prova. O resumo público mostra
   `usarAquiClicado` e `sairClicado` (este, verdadeiro quando o CNM mandou o
   pedido de saída ao servidor). O coletor local (`npm run cnm:download`) não
-  usa este login e não mudou;
+  usa este login;
 - o repositório é público: a saída da prova mostra só etapas e contagens,
   sem valores, produtos, arquivo baixado ou captura de tela. Mensagem de erro
   só aparece quando foi escrita pelo robô (`publicCnmFailure`); erro do leitor
@@ -201,7 +201,45 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
   (`guardCnmPublicOutput`): o log recebe só o resumo, com a contagem dessas
   escritas em `escritasOcultas`. Erro solto fora do fluxo vira
   `erro_inesperado`, sem texto, e o prazo geral de 8 minutos encerra o
-  processo mesmo com o navegador travado.
+  processo mesmo com o navegador travado;
+- se a página recarrega enquanto o robô lê o resultado do login, ele lê de
+  novo na página nova até o prazo, em vez de dar o login por recusado, e
+  registra o sinal `login_recarregou`. Página fechada para na hora. É a causa
+  mais provável da prova de 09/12/2026 que parou em 5 segundos com
+  `login_recusado`.
+
+Montagem do relatório (`src/integrations/cnm/salesReportFilters.ts`), desde
+09/12/2026:
+
+- o robô usa a tela como a pessoa: período, painel "Filtros", "Exibir por:
+  Produto" e só o local "Pane Salute" nas listas visíveis (Chosen), e o
+  "Aplicar filtros" do painel. Antes ele forçava as listas escondidas sem
+  abrir "Filtros";
+- ao abrir, a tela já carrega o relatório do dia de todas as lojas e trava
+  "Aplicar filtros" (classe `a-disabled`) até essa carga terminar. O CNM
+  destrava num relógio fora do Angular, e a tela só redesenha no próximo
+  clique de quem usa; se essa primeira carga falha, o botão nunca destrava.
+  Numa cópia local da tela, montada com o código público do CNM e respostas
+  falsas, o robô antigo passava com a primeira carga rápida e travava com ela
+  lenta ou com erro: é a causa mais provável da parada `relatorio_indisponivel`
+  de 09/12/2026, num passo de 46 segundos. Agora o robô fecha e reabre o
+  painel até 5 vezes para a tela redesenhar e, se o botão continua travado, o
+  aciona pelo próprio elemento e registra o sinal `aplicar_por_script`;
+- o pedido que o CNM manda ao servidor é conferido duas vezes, no relatório
+  (`RelatorioVenda/listarRelatorio`) e no XLS (`RelatorioVenda/gerarExcel`):
+  só serve agrupamento por produto (`P`), o dia pedido nas duas datas e
+  exatamente um local, "Pane Salute". Lista de locais vazia, no CNM, quer
+  dizer todas as lojas. Fora disso, o robô para com `filtro_divergente` antes
+  de guardar o arquivo;
+- cada parada traz o subpasso em `passo`, de vocabulário fixo, inclusive o
+  prazo geral de 8 minutos e o erro fora do fluxo durante o relatório e o XLS:
+  `abrir_login`, `enviar_login`, `resposta_login`, `usar_aqui`,
+  `confirmar_entrada`, `tela_relatorio`, `periodo`, `abrir_filtros`,
+  `exibir_por`, `local`, `aplicar`, `filtro_enviado`, `resposta_relatorio`,
+  `botao_xls` e `gerar_xls`. O resumo da prova lista em `sinais` os desvios
+  que o robô contornou (`login_recarregou`, `aplicar_por_script`), gravados no
+  momento em que acontecem, para aparecerem mesmo se um passo seguinte falhar;
+- o coletor local (`npm run cnm:download`) usa a mesma montagem do relatório.
 
 ### Fase 5 — API direta
 
