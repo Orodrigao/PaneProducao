@@ -8,6 +8,7 @@ import {
   parseCnmDownloadArgs,
   prepareCnmSalesReport,
 } from '../src/integrations/cnm/collector'
+import type { CnmSignal } from '../src/integrations/cnm/errors'
 import {
   CNM_EXIT_GRACE_MS,
   CNM_LOGOUT_TIMEOUT_MS,
@@ -50,6 +51,8 @@ let saleDate = ''
 let stage = 'preparar'
 // Vai no resumo mesmo quando a prova falha depois do login.
 let usarAquiClicado = false
+// Caminhos tomados sem falhar (recarga no login, botão destravado pelo robô).
+const sinais = new Set<CnmSignal>()
 
 // Promessa rejeitada sem dono ou exceção fora do fluxo: sem isto o Node
 // imprimiria o erro cru no log público.
@@ -60,6 +63,7 @@ function onUnexpectedError(): void {
     ok: false,
     codigo: 'erro_inesperado',
     mensagem: 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.',
+    sinais: [...sinais],
     usarAquiClicado,
     sairClicado: false,
   })
@@ -89,6 +93,7 @@ async function main(): Promise<void> {
       ok: false,
       codigo: 'tempo_esgotado',
       mensagem: 'A prova passou de 8 minutos e foi encerrada.',
+      sinais: [...sinais],
       usarAquiClicado,
       sairClicado: false,
     })
@@ -112,11 +117,16 @@ async function main(): Promise<void> {
       onUseHere: () => {
         usarAquiClicado = true
       },
+      onSignal: (signal) => {
+        sinais.add(signal)
+      },
     })
 
     stage = 'abrir relatorio'
     await ensureCnmSession(session.page, config)
-    await prepareCnmSalesReport(session.page, saleDate, config)
+    await prepareCnmSalesReport(session.page, saleDate, config, (signal) => {
+      sinais.add(signal)
+    })
 
     stage = 'baixar e conferir xls'
     const result = await downloadAndValidateCnmSalesReport({
@@ -149,6 +159,7 @@ async function main(): Promise<void> {
       ok: false,
       codigo: failure.codigo,
       mensagem: failure.mensagem,
+      ...(failure.passo ? { passo: failure.passo } : {}),
       usarAquiClicado,
       sairClicado: false,
     }
@@ -162,7 +173,7 @@ async function main(): Promise<void> {
       const budget = Math.min(CNM_LOGOUT_TIMEOUT_MS, deadlineAt - Date.now() - CNM_EXIT_GRACE_MS)
       sairClicado = await logoutCnm(session.page, budget)
     }
-    await reporter.publish({ ...summary, usarAquiClicado, sairClicado })
+    await reporter.publish({ ...summary, sinais: [...sinais], usarAquiClicado, sairClicado })
   } finally {
     await session?.browser.close().catch(() => undefined)
     if (downloadDir) await rm(downloadDir, { recursive: true, force: true }).catch(() => undefined)

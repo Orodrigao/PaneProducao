@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Page } from 'playwright-core'
@@ -116,7 +116,86 @@ describe('coletor CNM', () => {
       await rm(workspace, { recursive: true, force: true })
     }
   })
+
+  it('XLS que não chega ou clique que falha param no passo gerar_xls, sem gravar nada', async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'cnm-collector-'))
+    const config = createCnmCollectorConfig({}, workspace)
+    const saleDate = '2026-07-10'
+    const workbook = createWorkbook(CNM_SALES_REPORT_ROWS)
+    const behaviors: DownloadBehavior[] = [
+      { downloadTimesOut: true },
+      { exportClickFails: true },
+      { rateLimitedOnce: true, retryOkFails: true },
+    ]
+
+    try {
+      for (const behavior of behaviors) {
+        let failure: CnmCollectorError | null = null
+        try {
+          await downloadAndValidateCnmSalesReport({
+            page: createDownloadPage(workbook, false, exportBody(saleDate), behavior),
+            config,
+            saleDate,
+            replace: false,
+          })
+        } catch (error) {
+          failure = error as CnmCollectorError
+        }
+        expect(failure).toBeInstanceOf(CnmCollectorError)
+        expect(failure?.code).toBe('download_falhou')
+        expect(failure?.step).toBe('gerar_xls')
+        expect(failure?.message).not.toMatch(/Timeout|locator/)
+      }
+      expect(await readdir(config.downloadDir)).toEqual([])
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
+
+  it('para antes de guardar o XLS quando a exportação não foi só de Pane Salute', async () => {
+    const workspace = await mkdtemp(path.join(tmpdir(), 'cnm-collector-'))
+    const config = createCnmCollectorConfig({}, workspace)
+    const saleDate = '2026-07-10'
+    const workbook = createWorkbook(CNM_SALES_REPORT_ROWS)
+    const wrongFilters: Array<[string, Record<string, unknown>]> = [
+      ['todos os locais', { listaLocais: [] }],
+      ['duas lojas', { listaLocais: [{ descricao: 'Pane Salute' }, { descricao: 'Pane Salute JA' }] }],
+      ['outro dia', { stDataInicio: '2026-07-09' }],
+      ['por venda', { tipoAgrupamento: 'V' }],
+    ]
+
+    try {
+      for (const [, change] of wrongFilters) {
+        let failure: CnmCollectorError | null = null
+        try {
+          await downloadAndValidateCnmSalesReport({
+            page: createDownloadPage(workbook, false, { ...exportBody(saleDate), ...change }),
+            config,
+            saleDate,
+            replace: false,
+          })
+        } catch (error) {
+          failure = error as CnmCollectorError
+        }
+        expect(failure?.code).toBe('filtro_divergente')
+        expect(failure?.step).toBe('gerar_xls')
+      }
+      expect(await readdir(config.downloadDir)).toEqual([])
+    } finally {
+      await rm(workspace, { recursive: true, force: true })
+    }
+  })
 })
+
+// Corpo do pedido de exportação como o CNM manda com o filtro certo.
+function exportBody(saleDate: string): Record<string, unknown> {
+  return {
+    tipoAgrupamento: 'P',
+    stDataInicio: saleDate,
+    stDataFim: saleDate,
+    listaLocais: [{ id: 1, descricao: 'Pane Salute' }],
+  }
+}
 
 function createWorkbook(
   rows: ReadonlyArray<ReadonlyArray<string | number | boolean | null>>,
@@ -131,7 +210,24 @@ function createWorkbook(
   return write(workbook, { type: 'buffer', bookType: 'xls' }) as Buffer
 }
 
-function createDownloadPage(fileData: Buffer, rateLimitedOnce = false): Page {
+interface DownloadBehavior {
+  // O CNM mostra "Já existe uma solicitação sendo processada" na primeira vez.
+  rateLimitedOnce?: boolean
+  // O evento de download não chega dentro do prazo.
+  downloadTimesOut?: boolean
+  // O clique no botão do XLS falha no navegador.
+  exportClickFails?: boolean
+  // O clique no OK! do aviso falha no navegador.
+  retryOkFails?: boolean
+}
+
+function createDownloadPage(
+  fileData: Buffer,
+  rateLimitedOnce = false,
+  requestBody: Record<string, unknown> = exportBody('2026-07-10'),
+  behavior: DownloadBehavior = {},
+): Page {
+  const limited = rateLimitedOnce || Boolean(behavior.rateLimitedOnce)
   const download = {
     failure: async () => null,
     saveAs: async (filePath: string) => writeFile(filePath, fileData),
@@ -140,19 +236,31 @@ function createDownloadPage(fileData: Buffer, rateLimitedOnce = false): Page {
   return {
     waitForEvent: () => {
       downloadAttempts += 1
-      if (rateLimitedOnce && downloadAttempts === 1) {
+      if (behavior.downloadTimesOut) {
+        return Promise.reject(new Error('page.waitForEvent: Timeout 5000ms exceeded'))
+      }
+      if (limited && downloadAttempts === 1) {
         return new Promise(() => undefined)
       }
       return Promise.resolve(download)
     },
-    locator: () => ({ click: async () => undefined }),
+    waitForRequest: async () => ({ postDataJSON: () => requestBody }),
+    locator: () => ({
+      click: async () => {
+        if (behavior.exportClickFails) throw new Error('locator.click: Timeout 5000ms exceeded')
+      },
+    }),
     getByText: () => ({
       waitFor: () => {
-        if (rateLimitedOnce && downloadAttempts === 1) return Promise.resolve()
+        if (limited && downloadAttempts === 1) return Promise.resolve()
         return new Promise(() => undefined)
       },
     }),
-    getByRole: () => ({ click: async () => undefined }),
+    getByRole: () => ({
+      click: async () => {
+        if (behavior.retryOkFails) throw new Error('locator.click: Timeout 5000ms exceeded')
+      },
+    }),
     waitForTimeout: async () => undefined,
   } as unknown as Page
 }
