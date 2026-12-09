@@ -5,6 +5,7 @@ import { CnmCollectorError } from './collector'
 import {
   CNM_DEFAULT_DEVICE_ID,
   CNM_IN_USE_CANCEL_SELECTOR,
+  CNM_IN_USE_READY_SELECTOR,
   CNM_LATE_IN_USE_WAIT_MS,
   CNM_LOGIN_ENDPOINT,
   CNM_LOGOUT_ENDPOINT,
@@ -213,13 +214,22 @@ function fakeLoginPage(options: FakeLoginOptions) {
   const locator = (selector: string) => {
     const handle = {
       first: () => handle,
+      getByRole: (role: string, { name }: { name: string | RegExp }) =>
+        locator(`${selector} >> papel:${role}:${String(name)}`),
       waitFor: async () => { calls.push(`aguardar ${selector}`) },
       fill: async (value: string) => { calls.push(`preencher ${selector} ${value === 'Segredo#42' ? '<senha>' : value}`) },
       click: async () => {
         if (options.useHereMissing && /usar aqui/i.test(selector)) throw new Error('sem botão')
         if (/usar aqui/i.test(selector)) {
           await new Promise((resolve) => setTimeout(resolve, options.useHereDelayMs ?? 0))
-          clickedUseHereAt = Date.now()
+          // Como o SweetAlert 1: só o clique na caixa já marcada como pronta
+          // roda a ação do botão; antes disso a caixa fecha e o CNM nem pede a
+          // verificação.
+          if (selector.startsWith(`${CNM_IN_USE_READY_SELECTOR} >> `)) {
+            clickedUseHereAt = Date.now()
+          } else {
+            calls.push('caixa ainda abrindo: clique ignorado')
+          }
         }
         calls.push(`clicar ${selector}`)
       },
@@ -373,6 +383,19 @@ describe('loginCnm na página', () => {
       const pause = afterClick.lastIndexOf(`pausa ${CNM_LATE_IN_USE_WAIT_MS}`)
       expect(pause, scenario.nome).toBeGreaterThan(reads[reads.length - 2] ?? Infinity)
       expect(pause, scenario.nome).toBeLessThan(reads[reads.length - 1] ?? -1)
+    }
+  })
+
+  it('o clique em Usar Aqui espera a caixa ficar pronta: clique cedo é ignorado pelo SweetAlert', async () => {
+    // Prova de 09/12 na main: o robô clicou antes de a caixa ficar pronta, a
+    // caixa fechou sem rodar a ação e o CNM nem pediu a verificação.
+    for (const scenario of inUseScenarios) {
+      const { page, calls } = fakeLoginPage(scenario)
+      await expect(loginCnm(page, config, credentialsForPage, exclusive), scenario.nome).resolves.toBeUndefined()
+      const useHereClicks = calls.filter((call) => /^clicar .*usar aqui/i.test(call))
+      expect(useHereClicks, scenario.nome).toHaveLength(1)
+      expect(useHereClicks[0]?.startsWith(`clicar ${CNM_IN_USE_READY_SELECTOR} >> `), scenario.nome).toBe(true)
+      expect(calls, scenario.nome).not.toContain('caixa ainda abrindo: clique ignorado')
     }
   })
 

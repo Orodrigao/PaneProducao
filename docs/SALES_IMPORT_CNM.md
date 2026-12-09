@@ -170,6 +170,11 @@ Comportamento do login (`src/integrations/cnm/login.ts`):
   (`Usuario/verificaUsuarioLogado`); depois do clique, só lê a tela quando
   essa resposta chega. Sem resposta em 10 segundos, o robô para, porque não
   sabe se o CNM ainda vai abrir a caixa de limite;
+- o robô só clica em "Usar Aqui" depois que a caixa de aviso fica pronta
+  (classe `visible` do SweetAlert, cerca de meio segundo depois de abrir).
+  Clique antes disso fecha a caixa sem rodar a ação do botão, e o CNM nem
+  pede a verificação: foi o que parou a prova de 09/12/2026 na `main`
+  (`usar_aqui_falhou` com o clique marcado);
 - o login só conta como feito se, depois de uma pausa de 3 segundos, a
   leitura da tela inteira (caixa de limite, aviso de usuário, aviso de erro
   e tela de login) continuar dizendo que entrou. Leitura que falha não
