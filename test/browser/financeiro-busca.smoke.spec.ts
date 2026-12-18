@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 import { entrarComSessaoGuardada } from './apoio/sessao'
 
 test.use({ browserName: 'chromium', channel: 'chrome' })
@@ -39,12 +39,34 @@ function counted(route: Route, rows: unknown[]) {
   } })
 }
 
+// Notas recebidas no formato do list_nfe_inbox: cada uma vira um cartão acima
+// da lista de contas no Contas a pagar.
+function inboxRow(index: number) {
+  return { id: `00000000-0000-4000-8000-0000000202${String(index).padStart(2, '0')}`, nfe_key: String(index).padStart(44, '4'),
+    recipient_cnpj: '00000000000000', recipient_label: 'RGF', emitter_cnpj: '11111111111111', emitter_name: `Emitente ${index}`,
+    number: String(2000 + index), series: '1', issued_at: '2026-11-10T12:00:00Z', total_value: 100 + index, source: 'upload',
+    document_state: 'autorizada', has_xml: true, original_file_name: null, received_at: '2026-11-10T12:00:00Z',
+    status: 'esperando_conferencia', detail: null, draft_id: null, purchase_id: null, purchase_status: null }
+}
+
 interface Simulation {
   ledgerRows?: ReturnType<typeof entry>[]
   holdTerm?: string
   failPayables?: boolean
   noPayables?: boolean
+  // Caixa de notas que responde só quando o teste mandar: enquanto `rows` for
+  // null, cada leitura fica presa em `held`.
+  inbox?: { rows: unknown[] | null, held: Route[] }
 }
+/** Quanto o item andou na tela em dez quadros: zero quando a rolagem terminou. */
+function deslocamentoEmDezQuadros(alvo: Locator) {
+  return alvo.evaluate(async elemento => {
+    const antes = elemento.getBoundingClientRect().top
+    for (let quadro = 0; quadro < 10; quadro += 1) await new Promise(pronto => requestAnimationFrame(pronto))
+    return Math.abs(elemento.getBoundingClientRect().top - antes)
+  })
+}
+
 async function simulate(page: Page, options: Simulation = {}) {
   await entrarComSessaoGuardada(page, financeiroJc)
   const held: Route[] = []
@@ -57,9 +79,16 @@ async function simulate(page: Page, options: Simulation = {}) {
   await page.route('**/rest/v1/finance_categories*', route => route.fulfill({ json: categories }))
   await page.route('**/rest/v1/finance_recurring_rules*', route => route.fulfill({ json: [] }))
   await page.route('**/rest/v1/finance_fee_rates*', route => route.fulfill({ json: [] }))
-  for (const table of ['payable_import_drafts', 'products', 'suppliers', 'nfe_inbox']) {
+  for (const table of ['payable_import_drafts', 'products', 'suppliers', 'payable_purchase_items']) {
     await page.route(`**/rest/v1/${table}?*`, route => route.fulfill({ json: [] }))
   }
+  // A caixa Notas recebidas e o resumo do mês ficam acima da lista no Contas a
+  // pagar; sem simular, viriam do banco compartilhado, com o que ele tiver.
+  await page.route('**/rest/v1/rpc/list_nfe_inbox*', route => {
+    if (options.inbox && !options.inbox.rows) { options.inbox.held.push(route); return }
+    return route.fulfill({ json: options.inbox?.rows ?? [] })
+  })
+  await page.route('**/rest/v1/rpc/nfe_pacote_mes_resumo*', route => route.fulfill({ json: { empresas: [], avisos: { sem_data: 0, meses_alterados: [] } } }))
   await page.route('**/rest/v1/rpc/get_payable_due_report_status*', route => route.fulfill({ json: [] }))
   await page.route('**/rest/v1/payable_purchases*', route => options.failPayables
     ? route.fulfill({ status: 500, json: { message: 'Indisponível' } }) : counted(route, [purchase]))
@@ -153,6 +182,23 @@ test('busca mostra parcela paga e avulso, composição, histórico e banco desat
   await expect(payable.getByRole('link', { name: 'Ver a conta' })).toHaveAttribute('href', `/contas-pagar?purchase=${purchaseId}&installment=${installmentId}`)
   await payable.getByRole('link', { name: 'Ver a conta' }).click()
   await expect(page.locator(`#payable-installment-${installmentId}`)).toBeInViewport()
+})
+
+test('Ver a conta segura a parcela na tela quando as notas recebidas chegam depois da lista', async ({ page }) => {
+  const inbox: NonNullable<Simulation['inbox']> = { rows: null, held: [] }
+  await simulate(page, { inbox })
+  await page.goto(`/contas-pagar?purchase=${purchaseId}&installment=${installmentId}`)
+  const parcela = page.locator(`#payable-installment-${installmentId}`)
+  await expect.poll(() => inbox.held.length).toBeGreaterThan(0)
+  await expect.poll(() => deslocamentoEmDezQuadros(parcela)).toBeLessThan(1)
+  await expect(parcela).toBeInViewport({ ratio: 1 })
+  // As notas chegam com a parcela parada na tela e empurram a lista mais de
+  // uma tela para baixo, como na caixa de quem recebe notas todo dia.
+  inbox.rows = Array.from({ length: 12 }, (_, index) => inboxRow(index))
+  await Promise.all(inbox.held.splice(0).map(route => route.fulfill({ json: inbox.rows })))
+  await expect(page.getByTestId('nfe-inbox-row')).toHaveCount(12)
+  await expect.poll(() => deslocamentoEmDezQuadros(parcela)).toBeLessThan(1)
+  await expect(parcela).toBeInViewport({ ratio: 1 })
 })
 
 test('vazio é cauteloso, mostra cobertura, filtros e limpeza preserva o mês', async ({ page }) => {
