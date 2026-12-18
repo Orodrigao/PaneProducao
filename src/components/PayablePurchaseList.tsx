@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, Search } from 'lucide-react'
 import PendingPayableItems from '@/components/PendingPayableItems'
+import { manterNaTela } from '@/lib/manterNaTela'
 import { matchesPayablePurchaseSearch } from '@/lib/payablesSearch'
 import {
   formatBRL,
@@ -112,7 +113,11 @@ export default function PayablePurchaseList({
   useEffect(() => {
     if (!focusedInstallmentId) return
     const target = document.getElementById(`payable-installment-${focusedInstallmentId}`)
-    target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    if (!target) return
+    // A lista chega antes dos quadros de cima (Notas recebidas, altas de custo),
+    // que empurram a parcela para fora da tela quando aparecem: ela fica no
+    // centro até a página assentar ou a pessoa mexer.
+    return manterNaTela(target)
   }, [focusedInstallmentId, expandedPurchaseId, purchases])
 
   const filteredPurchases = useMemo(() => {
