@@ -225,6 +225,33 @@ Montagem do relatório (`src/integrations/cnm/salesReportFilters.ts`), desde
   de 09/12/2026, num passo de 46 segundos. Agora o robô fecha e reabre o
   painel até 5 vezes para a tela redesenhar e, se o botão continua travado, o
   aciona pelo próprio elemento e registra o sinal `aplicar_por_script`;
+- a prova de 09/12/2026 às 16h17 parou em `abrir_filtros` depois de 79
+  segundos: o robô preencheu o período (preencher não exige o ponto livre) e
+  o clique em "Filtros" esperou o prazo inteiro. O robô entra pela tela
+  inicial do CNM e chega ao relatório só trocando o endereço depois do `#!`,
+  sem recarregar a página. Quando o administrador não tem o telefone
+  verificado, a tela inicial abre a janela fixa "dados de contato"
+  (`modal-dados-contato-wrapper`, que não fecha pelo fundo nem pelo Esc), e
+  ela continua por cima do relatório. Na cópia local da tela, com essa janela
+  aberta na chegada, o robô antigo repetiu a parada exata da produção: é a
+  causa mais provável, ainda não vista na tela real. Agora o robô recarrega o
+  relatório depois de chegar (passo `recarregar_relatorio`), o que começa a
+  tela do zero, sem a tela inicial. Recarga que cai no login para com
+  `sessao_expirada`; relatório que não volta, com `relatorio_indisponivel`. O
+  robô nunca confirma nem fecha janela que não conhece;
+- quando um clique no relatório falha, a parada traz em `clique` um retrato
+  da tela de vocabulário fixo, sem texto da tela: `telaRelatorio` (endereço e
+  painel do relatório presentes), `botao` (`ausente`, `oculto` ou `visivel`),
+  `noCentro` (o que ocupa o ponto do clique: `proprio_botao`,
+  `janela_dados_contato`, `aviso_sweetalert`, `janela_modal`, `fundo_modal`,
+  `fora_da_tela`, `nada` ou `outro`), `camadas` (janelas, avisos e fundos
+  visíveis) e `painelLargura`. Botão visível com clique recusado para com
+  `clique_recusado`; botão que não aparece e painel que não abre depois do
+  clique param com `relatorio_indisponivel`, em mensagens diferentes. Se a
+  página não deixa ler a tela, a parada sai sem `clique` e a mensagem não
+  aponta causa. O retrato olha o mesmo botão que recebeu o clique. O
+  resumo da prova traz ainda as camadas vistas ao chegar ao relatório e logo
+  depois da recarga (`camadas.chegada` e `camadas.recarga`);
 - o pedido que o CNM manda ao servidor é conferido duas vezes, no relatório
   (`RelatorioVenda/listarRelatorio`) e no XLS (`RelatorioVenda/gerarExcel`):
   só serve agrupamento por produto (`P`), o dia pedido nas duas datas e
@@ -234,7 +261,8 @@ Montagem do relatório (`src/integrations/cnm/salesReportFilters.ts`), desde
 - cada parada traz o subpasso em `passo`, de vocabulário fixo, inclusive o
   prazo geral de 8 minutos e o erro fora do fluxo durante o relatório e o XLS:
   `abrir_login`, `enviar_login`, `resposta_login`, `usar_aqui`,
-  `confirmar_entrada`, `tela_relatorio`, `periodo`, `abrir_filtros`,
+  `confirmar_entrada`, `tela_relatorio`, `recarregar_relatorio`, `periodo`,
+  `abrir_filtros`,
   `exibir_por`, `local`, `aplicar`, `filtro_enviado`, `resposta_relatorio`,
   `botao_xls` e `gerar_xls`. O resumo da prova lista em `sinais` os desvios
   que o robô contornou (`login_recarregou`, `aplicar_por_script`), gravados no

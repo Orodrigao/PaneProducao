@@ -7,8 +7,10 @@ import {
   ensureCnmSession,
   parseCnmDownloadArgs,
   prepareCnmSalesReport,
+  readCnmReportLayers,
+  reloadCnmSalesReport,
 } from '../src/integrations/cnm/collector'
-import type { CnmSignal, CnmStep } from '../src/integrations/cnm/errors'
+import type { CnmLayer, CnmSignal, CnmStep } from '../src/integrations/cnm/errors'
 import {
   CNM_EXIT_GRACE_MS,
   CNM_LOGOUT_TIMEOUT_MS,
@@ -56,9 +58,15 @@ const sinais = new Set<CnmSignal>()
 // Subpasso em andamento na montagem do relatório e no XLS, para o prazo geral
 // e o erro fora do fluxo dizerem onde o robô estava.
 let passoAtual: CnmStep | undefined
+// Camadas por cima do relatório ao chegar nele e depois da recarga.
+const camadas: { chegada?: CnmLayer[], recarga?: CnmLayer[] } = {}
 
 function currentStep(): { passo?: CnmStep } {
   return passoAtual ? { passo: passoAtual } : {}
+}
+
+function layersSeen(): { camadas?: { chegada?: CnmLayer[], recarga?: CnmLayer[] } } {
+  return camadas.chegada || camadas.recarga ? { camadas: { ...camadas } } : {}
 }
 
 // Promessa rejeitada sem dono ou exceção fora do fluxo: sem isto o Node
@@ -71,6 +79,7 @@ function onUnexpectedError(): void {
     codigo: 'erro_inesperado',
     mensagem: 'Erro fora do fluxo do robô; detalhes omitidos porque a saída é pública.',
     ...currentStep(),
+    ...layersSeen(),
     sinais: [...sinais],
     usarAquiClicado,
     sairClicado: false,
@@ -102,6 +111,7 @@ async function main(): Promise<void> {
       codigo: 'tempo_esgotado',
       mensagem: 'A prova passou de 8 minutos e foi encerrada.',
       ...currentStep(),
+      ...layersSeen(),
       sinais: [...sinais],
       usarAquiClicado,
       sairClicado: false,
@@ -134,6 +144,12 @@ async function main(): Promise<void> {
     stage = 'abrir relatorio'
     passoAtual = 'tela_relatorio'
     await ensureCnmSession(session.page, config)
+    // O robô chega ao relatório vindo da tela inicial, sem recarregar a
+    // página: conta o que está por cima, recarrega e conta de novo.
+    camadas.chegada = await readCnmReportLayers(session.page)
+    passoAtual = 'recarregar_relatorio'
+    await reloadCnmSalesReport(session.page, config)
+    camadas.recarga = await readCnmReportLayers(session.page)
     await prepareCnmSalesReport(session.page, saleDate, config, {
       onStep: (step) => {
         passoAtual = step
@@ -164,6 +180,7 @@ async function main(): Promise<void> {
       itens: report.items.length,
       totalConfere: totalMatches,
       avisos: report.warnings.length,
+      ...layersSeen(),
       usarAquiClicado,
       sairClicado: false,
     }
@@ -179,6 +196,8 @@ async function main(): Promise<void> {
       // Erro sem subpasso próprio (navegação, leitor do XLS) fica com o
       // subpasso em que o robô estava.
       ...(failure.passo ? { passo: failure.passo } : currentStep()),
+      ...layersSeen(),
+      ...(failure.clique ? { clique: failure.clique } : {}),
       usarAquiClicado,
       sairClicado: false,
     }
