@@ -2,8 +2,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { getCurrentUser, logout as authLogout, firstAllowedRoute } from '@/lib/auth'
+import { getCurrentUser, logout as authLogout } from '@/lib/auth'
 import {
+  productionHomeFallbackRoute,
   resolveProductionHomeUserKey,
   type ProductionHomeUserKey,
 } from '@/lib/productionHomeAccess'
@@ -464,8 +465,10 @@ export default function ProducaoPage() {
       return
     }
     const userKey = resolveProductionHomeUserKey(globalUser)
-    if (userKey) login(userKey)
-    else router.replace(firstAllowedRoute(globalUser))
+    if (userKey) { login(userKey); return }
+    const fallbackRoute = productionHomeFallbackRoute(globalUser.allowedRoutes)
+    if (fallbackRoute) router.replace(fallbackRoute)
+    else setInitialLoadError('Seu usuário ainda não tem uma tela liberada na Produção. Peça ao administrador para conferir o seu acesso.')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router])
 
@@ -514,7 +517,9 @@ export default function ProducaoPage() {
               ),
         }))
       : []
-    const hasReuseContext = isManagedStore && storeBreads.some(b => {
+    // Só o administrador propõe reaproveitamento: a função do banco recusa os
+    // demais, e a recusa viria depois de o pedido já estar gravado.
+    const hasReuseContext = isManagedStore && currentUser === 'rodrigo' && storeBreads.some(b => {
       const key = `${store}-${b.id}`
       return (reuseProposalQtys[key] ?? 0) > 0
         || (Boolean(reusePlans[key]) && reusePlans[key].status !== 'cancelled')
@@ -878,6 +883,8 @@ export default function ProducaoPage() {
     ? [{label:'Loja EX',store:'ex'},{label:'Histórico',store:null}]
     : currentUser === 'gustavo'
     ? [{label:'Loja JC',store:'jc'},{label:'Histórico',store:null}]
+    : currentUser === 'lojaJa'
+    ? [{label:'Loja JA',store:'ja'},{label:'Histórico',store:null}]
     : [{label:'Histórico',store:null}]  // Elis: pedidos PJ migraram pro módulo dedicado /pedidos-pj
 
   // ── histórico: carrega ao abrir a aba e a cada troca de data ──────
@@ -1028,6 +1035,7 @@ export default function ProducaoPage() {
               pendingLeftovers={pendingLeftovers}
               reuseProposalQtys={reuseProposalQtys}
               reusePlans={reusePlans}
+              canProposeReuse={currentUser === 'rodrigo'}
               planningImport={planningImport}
               planningImportSaving={planningImportSaving}
               obs={obsMap[activeStore]||''}
@@ -1047,7 +1055,7 @@ export default function ProducaoPage() {
           {isReportTab && (
             <ReportView
               currentUser={currentUser!}
-              storeFilter={currentUser==='marselle'?'ex':currentUser==='gustavo'?'jc':currentUser==='elis'?'pj':undefined}
+              storeFilter={currentUser==='marselle'?'ex':currentUser==='gustavo'?'jc':currentUser==='lojaJa'?'ja':currentUser==='elis'?'pj':undefined}
               breads={breads}
               reportDate={reportDate}
               reportOrders={reportOrders}
@@ -1163,6 +1171,7 @@ interface OrderFormProps {
   pendingLeftovers:Record<string,number>
   reuseProposalQtys:Record<string,number>
   reusePlans:Record<string,ReusePlanSummary>
+  canProposeReuse:boolean
   planningImport:{ status: ProductionPlanStatus; total: number }|null
   planningImportSaving:boolean
   onDelivChange:(idx:number)=>void
@@ -1174,7 +1183,7 @@ interface OrderFormProps {
   onPjDateChange:(v:string)=>void
 }
 
-function OrderForm({ store, breads, isPJ, delivIdx, isLocked, qtys, pendingLeftovers, reuseProposalQtys, reusePlans, planningImport, planningImportSaving, obs, pjClient, pjDate, onDelivChange, onQtyChange, onReuseChange, onImportPlanning, onObsChange, onPjClientChange, onPjDateChange }:OrderFormProps) {
+function OrderForm({ store, breads, isPJ, delivIdx, isLocked, qtys, pendingLeftovers, reuseProposalQtys, reusePlans, canProposeReuse, planningImport, planningImportSaving, obs, pjClient, pjDate, onDelivChange, onQtyChange, onReuseChange, onImportPlanning, onObsChange, onPjClientChange, onPjDateChange }:OrderFormProps) {
   const storeName = {jc:'Julio de Castilhos',ja:'Jardim América',ex:'Exposição',pj:'PJ'}[store]||store.toUpperCase()
 
   return (
@@ -1237,7 +1246,8 @@ function OrderForm({ store, breads, isPJ, delivIdx, isLocked, qtys, pendingLefto
             const proposal = reuseProposalQtys[key] || 0
             const reusePlan = reusePlans[key]
             const confirmed = reusePlan?.status === 'confirmed'
-            const canPlanReuse = (store === 'jc' || store === 'ja') && (pending > 0 || Boolean(reusePlan))
+            // Sobra já confirmada aparece para todos (explica o piso do pedido); propor é só do administrador.
+            const canPlanReuse = (store === 'jc' || store === 'ja') && (confirmed || (canProposeReuse && (pending > 0 || Boolean(reusePlan))))
             const reuseLimit = Math.min(val, pending + proposal)
             return (
               <div key={b.id} className={'ps-card'+(val>0?' active':'')}>
