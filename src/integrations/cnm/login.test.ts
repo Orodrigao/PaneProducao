@@ -176,6 +176,41 @@ describe('saída pública da prova', () => {
     expect(publicCnmFailure(new Error('x'), credentials)).not.toHaveProperty('passo')
   })
 
+  it('o clique recusado no relatório vai com o passo e o retrato da tela, conferido de novo', () => {
+    const clique = {
+      telaRelatorio: true,
+      botao: 'visivel' as const,
+      noCentro: 'janela_dados_contato' as const,
+      camadas: ['janela_dados_contato' as const, 'fundo_modal' as const],
+      painelLargura: 0,
+    }
+    const refused = new CnmCollectorError(
+      'clique_recusado',
+      'O CNM não deixou o robô clicar no botão Filtros.',
+      undefined,
+      'abrir_filtros',
+      clique,
+    )
+    expect(publicCnmFailure(refused, credentials)).toEqual({
+      codigo: 'clique_recusado',
+      mensagem: 'O CNM não deixou o robô clicar no botão Filtros.',
+      passo: 'abrir_filtros',
+      clique,
+    })
+    // Retrato adulterado: só o vocabulário passa.
+    const tampered = new CnmCollectorError(
+      'relatorio_indisponivel',
+      'O robô clicou em Filtros, mas o painel do CNM não abriu.',
+      undefined,
+      'abrir_filtros',
+      { ...clique, noCentro: 'robo@pane.com', camadas: ['Segredo#42', 'fundo_modal'], extra: 'R$ 10' } as never,
+    )
+    const failure = publicCnmFailure(tampered, credentials)
+    expect(failure.clique).toEqual({ ...clique, noCentro: 'outro', camadas: ['fundo_modal'] })
+    expect(JSON.stringify(failure)).not.toMatch(/robo@|Segredo|R\$/)
+    expect(publicCnmFailure(new Error('x'), credentials)).not.toHaveProperty('clique')
+  })
+
   it('os avisos novos do login são escritos pelo robô e aparecem na saída', () => {
     for (const code of ['usar_aqui_falhou', 'limite_usuarios'] as const) {
       const failure = publicCnmFailure(new CnmCollectorError(code, 'Texto fixo do robô.'), credentials)

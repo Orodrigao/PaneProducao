@@ -1,5 +1,6 @@
 import type { Locator, Page, Request } from 'playwright-core'
 import { CnmCollectorError, type CnmSignal, type CnmStep } from './errors'
+import { diagnoseCnmClick, settleWithin, type CnmScreenContext } from './screenDiagnosis'
 
 // Tela "Relatório de vendas" do CNM (modelo público
 // app/relatorioVendas/view/listaRelatorioVendas.html). Os filtros ficam num
@@ -18,6 +19,15 @@ export const CNM_SELECTORS = {
   locationsChosen: '#cbLocaisFiltroRelatorioFluxoVendas_chosen',
   export: '#btnExport',
 } as const
+
+// Endereço da tela, depois do "#!" (CNM_SALES_REPORT_URL no coletor).
+export const CNM_SALES_REPORT_ROUTE = '/relatorio/venda'
+
+// Onde o retrato da tela confere que está no relatório de vendas.
+const REPORT_SCREEN: CnmScreenContext = {
+  route: CNM_SALES_REPORT_ROUTE,
+  panelSelector: CNM_SELECTORS.filtersPanel,
+}
 
 export const CNM_ENDPOINTS = {
   salesReport: 'RelatorioVenda/listarRelatorio',
@@ -157,25 +167,82 @@ async function waitPanelWidth(page: Page, open: boolean, timeoutMs: number): Pro
   )
 }
 
-async function openFiltersPanel(page: Page, timeoutMs: number): Promise<void> {
-  await page.locator(`${CNM_SELECTORS.openFilters}:visible`).first().click({ timeout: timeoutMs })
-  await waitPanelWidth(page, true, timeoutMs)
+// Clique que falhou sem retrato da tela (leitura recusada ou acima do teto):
+// o robô não afirma causa que não viu.
+export const CNM_CLICK_UNREAD_MESSAGE =
+  'O clique na tela do relatório do CNM falhou e o robô não conseguiu ler a tela para dizer por quê.'
+
+// Clique da montagem do relatório. Se falha, o robô tira o retrato da tela
+// (o que está no centro do alvo, camadas abertas, painel) e para no subpasso.
+// Alvo visível que não recebeu o clique é "clique recusado": algo por cima ou
+// o CNM sem responder. Alvo que nem apareceu fica com o texto do subpasso.
+// O retrato olha primeiro o mesmo alvo do clique; `wider` (opcional) só entra
+// se ele não existir, para separar botão oculto de botão ausente.
+async function clickOnReport(
+  page: Page,
+  target: Locator,
+  step: CnmStep,
+  texts: { refused: string, missing: string },
+  timeoutMs: number,
+  wider?: Locator,
+): Promise<void> {
+  try {
+    await target.click({ timeout: timeoutMs })
+  } catch {
+    const clique = await diagnoseCnmClick(page, wider ? [target, wider] : [target], REPORT_SCREEN)
+    if (!clique) {
+      throw new CnmCollectorError('relatorio_indisponivel', CNM_CLICK_UNREAD_MESSAGE, undefined, step)
+    }
+    if (clique.botao === 'visivel') {
+      throw new CnmCollectorError('clique_recusado', texts.refused, undefined, step, clique)
+    }
+    throw new CnmCollectorError('relatorio_indisponivel', texts.missing, undefined, step, clique)
+  }
+}
+
+// Separa as duas paradas do botão "Filtros": o CNM não deixou clicar, ou o
+// clique foi aceito e o painel não abriu.
+async function openFiltersPanel(page: Page, timeoutMs: number, step: CnmStep): Promise<void> {
+  const button = page.locator(`${CNM_SELECTORS.openFilters}:visible`).first()
+  const anyButton = page.locator(CNM_SELECTORS.openFilters).first()
+  await clickOnReport(page, button, step, {
+    refused: 'O CNM não deixou o robô clicar no botão Filtros.',
+    missing: 'O botão Filtros não apareceu na tela do relatório do CNM.',
+  }, timeoutMs, anyButton)
+  try {
+    await waitPanelWidth(page, true, timeoutMs)
+  } catch {
+    throw new CnmCollectorError(
+      'relatorio_indisponivel',
+      'O robô clicou em Filtros, mas o painel do CNM não abriu.',
+      undefined,
+      step,
+      await diagnoseCnmClick(page, [button, anyButton], REPORT_SCREEN),
+    )
+  }
 }
 
 async function reopenFiltersPanel(page: Page, timeoutMs: number): Promise<void> {
   await page.locator(CNM_SELECTORS.closeFilters).click({ timeout: timeoutMs })
   await waitPanelWidth(page, false, timeoutMs)
-  await openFiltersPanel(page, timeoutMs)
+  await openFiltersPanel(page, timeoutMs, 'aplicar')
 }
 
 async function chooseGrouping(page: Page, timeoutMs: number): Promise<void> {
   const current = await selectedLabels(page, CNM_SELECTORS.grouping)
   if (current.length === 1 && current[0] === CNM_GROUPING_LABEL) return
   const container = page.locator(CNM_SELECTORS.groupingChosen)
-  await container.locator('a.chosen-single').click({ timeout: timeoutMs })
-  await container.locator('.chosen-results li.active-result')
+  const opener = container.locator('a.chosen-single')
+  await clickOnReport(page, opener, 'exibir_por', {
+    refused: 'O CNM não deixou o robô abrir a lista Exibir por.',
+    missing: 'A lista Exibir por não apareceu no painel Filtros do CNM.',
+  }, timeoutMs)
+  const option = container.locator('.chosen-results li.active-result')
     .filter({ hasText: exactText(CNM_GROUPING_LABEL) }).first()
-    .click({ timeout: timeoutMs })
+  await clickOnReport(page, option, 'exibir_por', {
+    refused: 'O CNM não deixou o robô escolher Produto em Exibir por.',
+    missing: 'A opção Produto não apareceu na lista Exibir por do CNM.',
+  }, timeoutMs)
   const chosen = await selectedLabels(page, CNM_SELECTORS.grouping)
   if (chosen.length !== 1 || chosen[0] !== CNM_GROUPING_LABEL) {
     throw stepError('exibir_por', 'A escolha de Exibir por Produto não ficou marcada no CNM.')
@@ -205,10 +272,17 @@ async function chooseLocation(page: Page, location: string, timeoutMs: number): 
   const alreadyChosen = await container.locator('li.search-choice')
     .filter({ hasText: exactText(location) }).count()
   if (alreadyChosen === 0) {
-    await container.locator('.chosen-choices').click({ timeout: timeoutMs })
-    await container.locator('.chosen-results li.active-result')
+    const opener = container.locator('.chosen-choices')
+    await clickOnReport(page, opener, 'local', {
+      refused: 'O CNM não deixou o robô abrir a lista de locais.',
+      missing: 'A lista de locais não apareceu no painel Filtros do CNM.',
+    }, timeoutMs)
+    const option = container.locator('.chosen-results li.active-result')
       .filter({ hasText: exactText(location) }).first()
-      .click({ timeout: timeoutMs })
+    await clickOnReport(page, option, 'local', {
+      refused: 'O CNM não deixou o robô marcar o local Pane Salute.',
+      missing: 'O local Pane Salute não apareceu na lista de locais do CNM.',
+    }, timeoutMs)
   }
   const chosen = await selectedLabels(page, CNM_SELECTORS.locations)
   if (chosen.length !== 1 || chosen[0] !== location) {
@@ -236,21 +310,6 @@ async function waitApplyUnlocked(page: Page, timeoutMs: number): Promise<boolean
     await reopenFiltersPanel(page, timeoutMs)
   }
   return false
-}
-
-// A promessa ou o valor de reserva, o que vier primeiro.
-async function settleWithin<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(fallback), Math.max(0, ms))
-      }),
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
 }
 
 // Quem acompanha a montagem do relatório: o subpasso em andamento (para o
@@ -342,7 +401,7 @@ export async function applyCnmSalesFilters(
   await step('periodo', 'O CNM não aceitou o período do dia pedido.', () =>
     fillPeriod(page, input.cnmDate, timeoutMs))
   await step('abrir_filtros', 'O painel Filtros do CNM não abriu.', () =>
-    openFiltersPanel(page, timeoutMs))
+    openFiltersPanel(page, timeoutMs, 'abrir_filtros'))
   await step('exibir_por', 'O robô não conseguiu escolher Exibir por Produto no CNM.', () =>
     chooseGrouping(page, timeoutMs))
   await step('local', 'O robô não conseguiu marcar o local Pane Salute no CNM.', () =>

@@ -11,30 +11,33 @@ import {
   parseCnmSalesWorkbook,
   type CnmSalesReport,
 } from '../../lib/cnmSalesImport'
-import { CnmCollectorError } from './errors'
+import { CnmCollectorError, type CnmLayer } from './errors'
 import {
   applyCnmSalesFilters,
   checkCnmReportRequest,
   type CnmFilterObserver,
   CNM_ENDPOINTS,
+  CNM_SALES_REPORT_ROUTE,
   CNM_SELECTORS,
   filterMismatchError,
   readRequestBody,
   type CnmReportPreparation,
 } from './salesReportFilters'
+import { readCnmLayers } from './screenDiagnosis'
 
 export const CNM_BASE_URL = 'https://app2.controlenamao.com.br/'
-export const CNM_SALES_REPORT_URL = `${CNM_BASE_URL}#!/relatorio/venda`
+export const CNM_SALES_REPORT_URL = `${CNM_BASE_URL}#!${CNM_SALES_REPORT_ROUTE}`
 // Nome do local no CNM. É ele que o robô escolhe na lista "Locais" e confere
 // no pedido do relatório e no XLS.
 export const CNM_LOCATION = 'Pane Salute'
 export const CNM_STORE = 'JC'
 export const CNM_EXPORT_RETRY_MS = 65_000
 
-export { CNM_ENDPOINTS, CNM_SELECTORS } from './salesReportFilters'
+export { CNM_ENDPOINTS, CNM_SALES_REPORT_ROUTE, CNM_SELECTORS } from './salesReportFilters'
 export {
   CnmCollectorError,
   type CnmCollectorErrorCode,
+  type CnmLayer,
   type CnmStep,
 } from './errors'
 
@@ -181,6 +184,76 @@ export async function ensureCnmSession(
       'tela_relatorio',
     )
   }
+}
+
+// Recarrega a tela do relatório depois do login. O robô entra pela tela
+// inicial do CNM e chega ao relatório só trocando o endereço depois do "#!",
+// sem recarregar a página: janela, aviso ou fundo escuro aberto na tela
+// inicial continuaria por cima do relatório. A recarga começa a tela do zero.
+// A sessão precisa sobreviver: se o CNM voltar ao login, o robô para.
+export async function reloadCnmSalesReport(
+  page: Page,
+  config: CnmCollectorConfig,
+): Promise<void> {
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: config.timeoutMs })
+  } catch {
+    throw new CnmCollectorError(
+      'relatorio_indisponivel',
+      'A tela do relatório do CNM não recarregou dentro do tempo limite.',
+      undefined,
+      'recarregar_relatorio',
+    )
+  }
+
+  let landed: unknown = null
+  try {
+    const handle = await page.waitForFunction(
+      ({ dateSelector, route }) => {
+        // Visível como o Playwright entende: tem caixa e não está escondido.
+        const loginVisible = Array.from(document.querySelectorAll('#emailLogin'))
+          .some((field) => field.getClientRects().length > 0
+            && getComputedStyle(field).visibility !== 'hidden')
+        if (loginVisible || window.location.hash.includes('/login')) return 'login'
+        const reportVisible = Array.from(document.querySelectorAll(dateSelector))
+          .some((field) => field.getClientRects().length > 0
+            && getComputedStyle(field).visibility !== 'hidden')
+        if (reportVisible && window.location.hash.includes(route)) return 'relatorio'
+        return false
+      },
+      { dateSelector: CNM_SELECTORS.startDate, route: CNM_SALES_REPORT_ROUTE },
+      { timeout: config.timeoutMs, polling: 250 },
+    )
+    landed = await handle.jsonValue()
+  } catch {
+    landed = null
+  }
+
+  if (landed === 'login') {
+    throw new CnmCollectorError(
+      'sessao_expirada',
+      'O CNM voltou para a tela de login quando o robô recarregou o relatório.',
+      undefined,
+      'recarregar_relatorio',
+    )
+  }
+  if (landed !== 'relatorio') {
+    throw new CnmCollectorError(
+      'relatorio_indisponivel',
+      'A tela do relatório do CNM não voltou depois da recarga.',
+      undefined,
+      'recarregar_relatorio',
+    )
+  }
+}
+
+// Camadas abertas por cima da tela do relatório, de vocabulário fixo, para a
+// saída pública da prova. Sem leitura, volta vazio de propósito (undefined).
+export function readCnmReportLayers(page: Page): Promise<CnmLayer[] | undefined> {
+  return readCnmLayers(page, {
+    route: CNM_SALES_REPORT_ROUTE,
+    panelSelector: CNM_SELECTORS.filtersPanel,
+  })
 }
 
 // Monta o relatório como a pessoa faz na tela: período, painel "Filtros",
