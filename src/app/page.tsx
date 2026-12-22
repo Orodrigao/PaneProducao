@@ -926,7 +926,9 @@ export default function ProducaoPage() {
       <div className="ps-shell">
         <div className="ps-empty" style={{ margin:24 }}>
           <p>{initialLoadError}</p>
-          <button className="ps-btn primary" onClick={() => currentUser && login(currentUser)}>Tentar novamente</button>
+          {currentUser
+            ? <button className="ps-btn primary" onClick={() => login(currentUser)}>Tentar novamente</button>
+            : <button className="ps-btn primary" onClick={logout}>Sair</button>}
         </div>
       </div>
     </div>
