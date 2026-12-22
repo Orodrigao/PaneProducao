@@ -562,6 +562,29 @@ export default function ProducaoPage() {
         return
       }
     }
+    // A loja não é quem confirma a sobra: relê a confirmação na hora de salvar,
+    // porque a da tela pode ter falhado ao carregar ou mudado desde então.
+    if (currentUser === 'lojaJa') {
+      setSaving(true)
+      const confirmedCheck = await supabase
+        .from('bread_reuse_plans')
+        .select('bread_id, confirmed_quantity')
+        .eq('store', store)
+        .eq('target_production_date', date)
+        .eq('status', 'confirmed')
+        .then(result => result, () => null)
+      const belowConfirmed = confirmedCheck?.data?.find(plan =>
+        storeBreads.some(b => b.id === plan.bread_id)
+        && (qtys[`${store}-${plan.bread_id}`] ?? 0) < Number(plan.confirmed_quantity ?? 0))
+      if (!confirmedCheck?.data || belowConfirmed) {
+        setSaving(false)
+        saveInFlightRef.current = false
+        showToast(belowConfirmed
+          ? `${storeBreads.find(b => b.id === belowConfirmed.bread_id)?.name}: o pedido não pode ficar abaixo de ${belowConfirmed.confirmed_quantity}, sobra já confirmada para a vitrine.`
+          : 'Não foi possível conferir a sobra confirmada. O pedido não foi salvo; tente de novo.', 6000)
+        return
+      }
+    }
     setSaving(true)
     setSyncState('syncing')
     try {
